@@ -18,35 +18,31 @@ IMPORTANT TRACKING RULES
 PERSONAL MACRO TABLE
 --------------------
 
-Food item                  Basis       Calories (kcal)   Protein (g)   Notes
--------------------------  ----------  ---------------  ------------  ------------------------------
-Oats                       100 g       390              25            Updated protein 25g
+Food item                  Basis       Calories (kcal)   Protein (g)  
+-------------------------  ----------  ---------------  ------------ 
+Oats                       100 g       390              25           
 Whole milk                 100 ml      60               3.2
 Soya chunks (dry)          100 g       350              52
 Paneer                     100 g       265              20
 Besan                      100 g       386              22
 Sattu                      100 g       410              23
 Chicken breast (raw)       100 g       165              31
-Cooked rice                100 g       130              0             Protein excluded by request
+Cooked rice                100 g       130              0          
 Whole egg                  1 egg       70               6
 Banana                     100 g       89               1.1
-Suji                       100 g       360              12            Estimate
+Suji                       100 g       360              12          
 Mustard oil                100 g       900              0
 Ghee                       100 g       900              0
-Peanut butter              100 g       653              23            User-provided label/value
-Maggi                      1 x ₹14 pkt 288              0             Protein excluded by request
+Peanut butter              100 g       653              23          
 Suji pasta                 100 g       361              12
 Cheese                     100 g       311              20
 Sugar                      100 g       387              0
 Roti                       100 g       300              8
-Cooked dal                 100 g       120              0             Protein excluded by request
+Cooked dal                 100 g       120              0          
 Potato                     100 g       110              0
 Goat meat (cooked)         100 g       204              25            
 Aloo sabji                 100 g       210              0            
-Roasted chana              100 g       370              19            User-provided values (approximate)
-
-ADDITIONAL SERVING REFERENCES
------------------------------
+Roasted chana              100 g       370              19           
 Whole egg                  1 egg       70 kcal          6 g protein
 Maggi                      1 ₹14 pack  288 kcal         0 g protein counted
 
