@@ -7,6 +7,7 @@ import {
   clearMacroDbCache,
   ensureUserFoodsSeeded,
   isOwnerUser,
+  parseMealLogDeterministic,
   type ParsedMealLog,
 } from "@/lib/calculateMacros";
 
@@ -30,8 +31,10 @@ export type SkillResult = {
 };
 
 export const MACRO_SKILLS = [
+  { command: "/log", hint: "Log a meal so /verify-macros can verify it" },
+  { command: "/outlet", hint: "Search a restaurant outlet and its menu items" },
   { command: "/Add", hint: "Add a food or meal to your database (e.g. /Add whey 25g protein 120 kcal per scoop)" },
-  { command: "/verify-macros", hint: "Recheck the last macro calculation across 4 independent passes" },
+  { command: "/verify-macros", hint: "Recheck the latest /log meal across 4 independent passes" },
   { command: "/Update", hint: "Update an existing food or brand item in your database" },
   { command: "/Search", hint: "Search the web for nutrition info (1-3 candidates per 100g)" },
 ] as const;
@@ -45,6 +48,38 @@ function stripHtmlAndCap(raw: unknown, maxLen = 120): string {
     .slice(0, maxLen);
 }
 
+function parseAddRegex(rawArgs: string): Record<string, unknown> | null {
+  const unitMatch = rawArgs.match(/\bper\s+(serving|scoop|piece|100\s*g|100g)\b/i);
+  if (!unitMatch) return null;
+  const rawUnit = unitMatch[1].toLowerCase().replace(/\s+/g, "");
+  const unit =
+    rawUnit === "100g"
+      ? "per 100 g"
+      : (`per ${rawUnit}` as "per serving" | "per scoop" | "per piece");
+
+  const kcalMatch = rawArgs.match(/(\d+(?:\.\d+)?)\s*(?:kcal|cal)\b/i);
+  const protMatch = rawArgs.match(/(\d+(?:\.\d+)?)\s*(?:g|gm)?\s*protein\b/i);
+  const carbsMatch = rawArgs.match(/(\d+(?:\.\d+)?)\s*(?:g|gm)?\s*carbs?\b/i);
+  const fatMatch = rawArgs.match(/(\d+(?:\.\d+)?)\s*(?:g|gm)?\s*fat\b/i);
+
+  if (!kcalMatch && !protMatch) return null;
+
+  const firstNumIdx = rawArgs.search(/\d/);
+  const name = (firstNumIdx > 0 ? rawArgs.slice(0, firstNumIdx) : "").trim();
+  if (!name) return null;
+
+  return {
+    name,
+    kcal: kcalMatch ? parseFloat(kcalMatch[1]) : 0,
+    protein: protMatch ? parseFloat(protMatch[1]) : 0,
+    carbs: carbsMatch ? parseFloat(carbsMatch[1]) : null,
+    fat: fatMatch ? parseFloat(fatMatch[1]) : null,
+    unit,
+    unitGrams: null,
+    fromSearch: /\bsearch\b/i.test(rawArgs),
+  };
+}
+
 async function extractJsonWithGroqOrGemini(
   systemPrompt: string,
   userPrompt: string,
@@ -52,38 +87,7 @@ async function extractJsonWithGroqOrGemini(
   geminiModels: string[] = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | null> {
-  const groqKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
-  if (groqKey) {
-    try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${groqKey}`,
-        },
-        body: JSON.stringify({
-          model: "openai/gpt-oss-20b",
-          temperature: 0,
-          include_reasoning: false,
-          reasoning_effort: "low",
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt },
-          ],
-        }),
-        signal,
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-        const raw = data?.choices?.[0]?.message?.content;
-        if (raw) return JSON.parse(raw) as Record<string, unknown>;
-      }
-    } catch {
-      // fall through to Gemini
-    }
-  }
-
+  // Skills use 0 Groq calls; fall back to Gemini only when regex cannot extract
   if (geminiKey) {
     const res = await generateWithFallback(
       geminiModels,
@@ -229,13 +233,9 @@ Return ONLY valid JSON:
   "fromSearch": boolean
 }`;
 
-  const extracted = await extractJsonWithGroqOrGemini(
-    systemPrompt,
-    rawArgs,
-    geminiKey,
-    geminiModels,
-    signal
-  );
+  const extracted =
+    parseAddRegex(rawArgs) ??
+    (await extractJsonWithGroqOrGemini(systemPrompt, rawArgs, geminiKey, geminiModels, signal));
 
   const name = stripHtmlAndCap(extracted?.name ?? "", 80);
   const unit = extracted?.unit as
@@ -554,28 +554,41 @@ async function handleVerifyMacrosV2(
   const parserPath = path.join(process.cwd(), "src/bots/madrix-macros/macro_parser_soul.md");
   const parserSoul = fs.existsSync(parserPath) ? fs.readFileSync(parserPath, "utf-8") : "";
 
-  const targetText =
-    rawArgs ||
-    [...messages]
-      .reverse()
-      .find((m) => m.role === "user" && !/^\/?verify-macros\b/i.test(m.text.trim()))?.text ||
-    "";
+  // Only analyze the latest user message marked with /log
+  let latestLogIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user" && /^\/log\b/i.test(m.text.trim())) {
+      latestLogIndex = i;
+      break;
+    }
+  }
+
+  const latestLogText =
+    latestLogIndex >= 0
+      ? messages[latestLogIndex].text.trim().replace(/^\/log\b\s*/i, "").trim()
+      : "";
+
+  const targetText = rawArgs || latestLogText;
 
   if (!targetText.trim()) {
     return {
       handled: true,
       verified: false,
-      reply: "No meal items found to verify. Log a meal first, then run `/verify-macros`.",
+      reply:
+        "No `/log` meal found in this chat. Select `/log`, enter your meal and send it, then run `/verify-macros`.",
     };
   }
 
-  const parsedJson = await extractJsonWithGroqOrGemini(
-    parserSoul || "Parse the food items into JSON: { meals: [{ meal: 1, items: [{ name, qty, unit }] }] }",
-    targetText,
-    geminiKey,
-    geminiModels,
-    signal
-  );
+  const parsedJson =
+    (parseMealLogDeterministic(targetText) as unknown as Record<string, unknown> | null) ??
+    (await extractJsonWithGroqOrGemini(
+      parserSoul || "Parse the food items into JSON: { meals: [{ meal: 1, items: [{ name, qty, unit }] }] }",
+      targetText,
+      geminiKey,
+      geminiModels,
+      signal
+    ));
 
   const parsed = parsedJson as unknown as ParsedMealLog | null;
   if (!parsed || !Array.isArray(parsed.meals) || parsed.meals.length === 0) {
@@ -613,8 +626,11 @@ async function handleVerifyMacrosV2(
     };
   }
 
-  // Compare against the last model reply if one exists
-  const lastModelMsg = [...messages].reverse().find((m) => m.role === "model")?.text ?? "";
+  // Compare against the model reply for that /log message if one exists
+  const lastModelMsg =
+    latestLogIndex >= 0
+      ? messages.slice(latestLogIndex + 1).find((m) => m.role === "model")?.text ?? ""
+      : [...messages].reverse().find((m) => m.role === "model")?.text ?? "";
   const prevCalMatch = lastModelMsg.match(/(\d+(?:\.\d+)?)\s*(?:cal|kcal)/i);
   const prevProMatch = lastModelMsg.match(/(\d+(?:\.\d+)?)\s*(?:g|gm)\s*protein/i);
 

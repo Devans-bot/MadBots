@@ -1,6 +1,7 @@
 import { getMacrosPrompt, getCompactMacrosPrompt } from "./prompt";
 import { handleMacrosToolCall } from "./tools";
 import { cleanReply } from "@/lib/formatReply";
+import { callGroqGuarded } from "@/lib/groqGuard";
 
 export interface ChatMessage {
   role: "user" | "model" | "assistant";
@@ -79,45 +80,17 @@ async function callGroqCompletion(
   tools?: typeof GROQ_MACROS_TOOLS,
   signal?: AbortSignal
 ): Promise<{ ok: boolean; status: number; data?: any; error?: string }> {
-  try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        tools: tools && tools.length > 0 ? tools : undefined,
-        temperature: 0.6,
-      }),
-      signal,
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      return { ok: true, status: res.status, data };
-    }
-
-    const errorBody = await res.text().catch(() => "");
-    console.error(
-      `[Groq] Upstream failure provider=groq model=${model} status=${res.status} body=${errorBody.slice(0, 200)}`
-    );
-    return {
-      ok: false,
-      status: res.status,
-      error: `Groq error (${res.status}): ${errorBody.slice(0, 200)}`,
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "Network error contacting Groq";
-    console.error(`[Groq] Fetch error provider=groq model=${model} status=500 body=${msg.slice(0, 200)}`);
-    return {
-      ok: false,
-      status: signal?.aborted ? 408 : 500,
-      error: msg,
-    };
-  }
+  return callGroqGuarded({
+    model,
+    apiKey,
+    body: {
+      messages,
+      tools: tools && tools.length > 0 ? tools : undefined,
+      temperature: 0.6,
+      max_tokens: 400,
+    },
+    signal,
+  });
 }
 
 /**
@@ -151,7 +124,7 @@ export async function callGroqMacroChief(
   // Scope meal logging to the current message only unless the user asks for a combined total
   const lastText = String(messages[messages.length - 1]?.text || messages[messages.length - 1]?.content || "");
   const wantsCombined = /\b(combine|combined|total|all meals|so far|today)\b/i.test(lastText);
-  const slicedMessages = wantsCombined ? messages.slice(-4) : messages.slice(-1);
+  const slicedMessages = wantsCombined ? messages.slice(-4) : messages.slice(-6);
 
   const recentText = slicedMessages.map((m) => m.text || m.content || "").join(" ");
   const systemPrompt = getCompactMacrosPrompt(recentText);

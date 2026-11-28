@@ -10,6 +10,13 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { CodeBlock } from "./CodeBlock";
 import { useVoiceChat } from "@/lib/useVoiceChat";
 import { MacroChiefV2Controls } from "./MacroChiefV2Overlay";
+import {
+  OutletMenuSuggestionBox,
+  OutletSuggestionBox,
+  useOutletMenuSuggestions,
+  useOutletSuggestions,
+} from "./OutletSuggestionBox";
+import { SkillBadge } from "./SkillBadge";
 
 type Msg = {
   role: "user" | "model";
@@ -54,6 +61,10 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   const [openMenuIdx, setOpenMenuIdx] = useState<number | null>(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [placeholderHint, setPlaceholderHint] = useState<string | null>(null);
+  const [statusText, setStatusText] = useState<string | null>(null);
+  const [outletSelectedIdx, setOutletSelectedIdx] = useState(0);
+  const [outletDismissed, setOutletDismissed] = useState(false);
+  const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; message: string }>>([]);
   const [mounted, setMounted] = useState(false);
   const lastTapRef = useRef<{ [idx: number]: number }>({});
@@ -158,26 +169,52 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     }
   };
 
-  // Load only starred messages from storage on mount & run 1-second skeleton timer ONLY if there are starred messages
+  // Load starred messages from localStorage + last 24h messages from bot_messages
   useEffect(() => {
-    let hasStarred = false;
+    let cancelled = false;
+    let starred: Msg[] = [];
     try {
       const stored = JSON.parse(localStorage.getItem(key) || "[]");
-      const starred = stored.filter((m: Msg) => m.starred);
-      setMsgs(starred);
-      hasStarred = starred.length > 0;
-    } catch { }
+      starred = stored.filter((m: Msg) => m.starred);
+    } catch {}
 
-    if (hasStarred) {
-      setLoadingSkeleton(true);
-      const timer = setTimeout(() => {
-        setLoadingSkeleton(false);
-      }, 1000);
-      return () => clearTimeout(timer);
-    } else {
-      setLoadingSkeleton(false);
-    }
-  }, [key]);
+    setMsgs(starred);
+    setLoadingSkeleton(starred.length > 0);
+
+    fetch(`/api/chat/history?botId=${encodeURIComponent(bot.id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled) return;
+        const serverMsgs: Msg[] = Array.isArray(d?.messages) ? d.messages : [];
+        if (serverMsgs.length > 0 || starred.length > 0) {
+          const merged = [...starred];
+          for (const sm of serverMsgs) {
+            const exists = merged.some(
+              (m) => m.role === sm.role && m.text === sm.text && Math.abs((m.t || 0) - (sm.t || 0)) < 5000
+            );
+            if (!exists) merged.push(sm);
+          }
+          merged.sort((a, b) => (a.t || 0) - (b.t || 0));
+          setMsgs(merged);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingSkeleton(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [key, bot.id]);
+
+  const handleClearChat = async () => {
+    try {
+      await fetch(`/api/chat/history?botId=${encodeURIComponent(bot.id)}`, { method: "DELETE" });
+    } catch {}
+    setMsgs((prev) => prev.filter((m) => m.starred));
+    showToast("Cleared 24h chat history.");
+  };
 
   // Animate drawer slowly upwards from bottom to top on mount
   useEffect(() => {
@@ -262,7 +299,9 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   };
 
   const send = async (overrideText?: string, baseMsgs?: Msg[], forceVoice = false) => {
-    const q = (overrideText ?? text).trim();
+    const rawCombined =
+      overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
+    const q = rawCombined.trim();
     if (!q || busy) return;
     const wasVoice = forceVoice || (!overrideText && usedVoiceRef.current);
     usedVoiceRef.current = false;
@@ -270,6 +309,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     const next: Msg[] = [...sourceMsgs, { role: "user", text: q, t: Date.now() }];
     setMsgs(next);
     setText("");
+    if (!overrideText) setSelectedSkill(null);
     setBusy(true);
 
     let reply = "Unable to reach agent. Please try again.";
@@ -283,23 +323,64 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
       const activeUnstarredHistory = next.filter((m) => !m.starred);
       const messagesToSend =
         activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-4) : [{ role: "user", text: q }];
+      setStatusText(bot.id === "madrix-macros" ? "Finding food items..." : null);
       const r = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
+        },
         body: JSON.stringify({
           botId: bot.id,
           level: s.levels[bot.id],
           messages: messagesToSend,
           customConfig: bot.customConfig,
+          stream: true,
         }),
       });
-      const raw = await r.text();
+
       let d: any = null;
-      try {
-        d = JSON.parse(raw);
-      } catch {
-        // Non-JSON response (e.g., Vercel 500/504 HTML or plain text)
+      const contentType = r.headers.get("content-type") || "";
+      if (contentType.includes("application/x-ndjson") && r.body) {
+        const reader = r.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const ev = JSON.parse(trimmed);
+              if (ev.type === "status" && typeof ev.text === "string") {
+                setStatusText(ev.text);
+              } else if (ev.type === "final") {
+                d = ev;
+              }
+            } catch {
+              // ignore malformed chunk
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const ev = JSON.parse(buffer.trim());
+            if (ev.type === "final") d = ev;
+          } catch {}
+        }
+      } else {
+        const raw = await r.text();
+        try {
+          d = JSON.parse(raw);
+        } catch {
+          // Non-JSON response
+        }
       }
+      setStatusText(null);
 
       if (!d) {
         isError = true;
@@ -415,7 +496,15 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
           ? "#0ea5e9"
           : "#0066ff";
 
-  const isTypingActive = text.trim().length > 0;
+  const isTypingActive = text.trim().length > 0 || Boolean(selectedSkill);
+  const effectiveOutletText =
+    bot.id === "madrix-macros"
+      ? selectedSkill === "/outlet"
+        ? `/outlet ${text}`
+        : text
+      : "";
+  const outletSuggestions = useOutletSuggestions(effectiveOutletText, outletDismissed);
+  const outletMenuSuggestions = useOutletMenuSuggestions(effectiveOutletText, outletDismissed);
 
   return (
     <div
@@ -437,8 +526,8 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
             onPointerCancel={handlePointerUp}
             className="shrink-0 z-30 pt-0 pb-0.5 touch-none cursor-grab active:cursor-grabbing"
           >
-            {/* Centered Horizontal Swipe Bar */}
-            <div className="flex justify-center">
+            {/* Centered Horizontal Swipe Bar + Clear This Chat */}
+            <div className="relative flex items-center justify-center px-3">
               <button
                 type="button"
                 data-testid="ios-swipe-bar"
@@ -446,6 +535,17 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 className="group w-36 h-3.5 flex items-center justify-center rounded-full focus:outline-none"
               >
                 <span className="w-12 h-1 rounded-full bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-400 transition-colors" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleClearChat();
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute right-3 text-[10.5px] font-medium text-[var(--ui-muted)] hover:text-red-500 transition-colors cursor-pointer"
+              >
+                Clear this chat
               </button>
             </div>
           </div>
@@ -460,7 +560,12 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
             className="flex-1 min-h-0 w-full pt-1 pb-[64px] overflow-y-auto madbots-thin-scrollbar select-text pl-[1px] pr-[4px]"
           >
             {loadingSkeleton ? (
-              <ChatSkeletonList botId={bot.id} />
+              <ChatSkeletonList
+                botId={bot.id}
+                botAvatar={bot.avatar}
+                botInitial={bot.initial}
+                botColor={bot.color}
+              />
             ) : (
               <div className="flex flex-col items-start gap-[4px] w-full pb-1">
                 {msgs.length === 0 && (
@@ -742,7 +847,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                       className="text-[12.5px] font-normal text-[var(--ui-muted)]"
                       style={{ fontFamily: "var(--font-poppins)" }}
                     >
-                      {bot.name} is typing...
+                      {statusText || `${bot.name} is typing...`}
                     </span>
                   </div>
                 )}
@@ -783,14 +888,57 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 </div>
               )}
 
+              {/* /outlet Brand & Menu Suggestion Boxes */}
+              {bot.id === "madrix-macros" && outletSuggestions.open && (
+                <OutletSuggestionBox
+                  options={outletSuggestions.options}
+                  selectedIndex={Math.min(outletSelectedIdx, outletSuggestions.options.length - 1)}
+                  onSelect={(outlet) => {
+                    if (selectedSkill === "/outlet") {
+                      setText(`${outlet.label} `);
+                    } else {
+                      setSelectedSkill("/outlet");
+                      setText(`${outlet.label} `);
+                    }
+                    setOutletDismissed(false);
+                    setOutletSelectedIdx(0);
+                    textareaRef.current?.focus();
+                  }}
+                  onDismiss={() => setOutletDismissed(true)}
+                />
+              )}
+
+              {bot.id === "madrix-macros" && outletMenuSuggestions.open && outletMenuSuggestions.outlet && (
+                <OutletMenuSuggestionBox
+                  outletLabel={outletMenuSuggestions.outlet.label}
+                  items={outletMenuSuggestions.items}
+                  selectedIndex={Math.min(outletSelectedIdx, outletMenuSuggestions.items.length - 1)}
+                  onSelect={(item) => {
+                    const nextFood = `${outletMenuSuggestions.outlet!.label} ${outletMenuSuggestions.qtyPrefix}${item.name} `;
+                    if (selectedSkill === "/outlet") {
+                      setText(nextFood);
+                    } else {
+                      setSelectedSkill("/outlet");
+                      setText(nextFood);
+                    }
+                    setOutletDismissed(true);
+                    setOutletSelectedIdx(0);
+                    textareaRef.current?.focus();
+                  }}
+                  onDismiss={() => setOutletDismissed(true)}
+                />
+              )}
+
               {/* Slash Command Hints when typing "/" */}
-              {bot.id === "madrix-macros" && text.startsWith("/") && !text.includes(" ") && (
+              {bot.id === "madrix-macros" && !selectedSkill && text.startsWith("/") && !text.includes(" ") && !outletSuggestions.open && (
                 <div className="mb-1 rounded-2xl bg-white/95 dark:bg-[#1e2028]/95 backdrop-blur-xl border border-zinc-200/90 dark:border-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.12)] p-1.5 space-y-0.5">
                   {[
-                    { cmd: "/Add ", label: "/Add", hint: "Add a food or meal to your table" },
-                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck last calculation (4 passes)" },
-                    { cmd: "/Update ", label: "/Update", hint: "Update an existing food or brand item" },
-                    { cmd: "/Search ", label: "/Search", hint: "Search web for nutrition per 100g" },
+                    { cmd: "/log", label: "/log", hint: "Log a meal so /verify-macros can verify it" },
+                    { cmd: "/outlet", label: "/outlet", hint: "Search a restaurant outlet first (KFC, BK...)" },
+                    { cmd: "/Add", label: "/Add", hint: "Add a food or meal to your table" },
+                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 passes)" },
+                    { cmd: "/Update", label: "/Update", hint: "Update an existing food or brand item" },
+                    { cmd: "/Search", label: "/Search", hint: "Search web for nutrition per 100g" },
                   ]
                     .filter((s) => s.label.toLowerCase().startsWith(text.trim().toLowerCase()))
                     .map((s) => (
@@ -798,7 +946,15 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                         key={s.label}
                         type="button"
                         onClick={() => {
-                          setText(s.cmd);
+                          if (s.cmd === "/verify-macros") {
+                            setText("");
+                            send("/verify-macros");
+                          } else {
+                            setSelectedSkill(s.cmd);
+                            setText("");
+                            setOutletDismissed(false);
+                            setOutletSelectedIdx(0);
+                          }
                           textareaRef.current?.focus();
                         }}
                         className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-100 dark:hover:bg-white/10 text-left cursor-pointer transition-colors"
@@ -860,7 +1016,56 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                           type="button"
                           onClick={() => {
                             setSkillsOpen(false);
-                            setText("/Add ");
+                            setSelectedSkill("/log");
+                            setText("");
+                            textareaRef.current?.focus();
+                          }}
+                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
+                        >
+                          <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                            <span className="material-symbols-outlined text-[17px]">restaurant</span>
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-semibold text-[var(--ui-text)] leading-tight">
+                              /log
+                            </div>
+                            <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
+                              Log meal for /verify-macros check
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSkillsOpen(false);
+                            setSelectedSkill("/outlet");
+                            setText("");
+                            setOutletDismissed(false);
+                            setOutletSelectedIdx(0);
+                            textareaRef.current?.focus();
+                          }}
+                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
+                        >
+                          <span className="w-7 h-7 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+                            <span className="material-symbols-outlined text-[17px]">storefront</span>
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-semibold text-[var(--ui-text)] leading-tight">
+                              /outlet
+                            </div>
+                            <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
+                              Search a restaurant outlet &amp; menu
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSkillsOpen(false);
+                            setSelectedSkill("/Add");
+                            setText("");
                             textareaRef.current?.focus();
                           }}
                           className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
@@ -882,7 +1087,8 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                           type="button"
                           onClick={() => {
                             setSkillsOpen(false);
-                            setText("/Update ");
+                            setSelectedSkill("/Update");
+                            setText("");
                             textareaRef.current?.focus();
                           }}
                           className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
@@ -904,7 +1110,8 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                           type="button"
                           onClick={() => {
                             setSkillsOpen(false);
-                            setText("/Search ");
+                            setSelectedSkill("/Search");
+                            setText("");
                             textareaRef.current?.focus();
                           }}
                           className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
@@ -949,15 +1156,92 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 >
                   <span className="material-symbols-outlined text-[20px]">bolt</span>
                 </button>
+                {selectedSkill && (
+                  <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                )}
                 <textarea
                   ref={textareaRef}
                   rows={1}
                   value={text}
                   onChange={(e) => {
                     setText(e.target.value);
+                    setOutletDismissed(false);
+                    setOutletSelectedIdx(0);
                     if (placeholderHint) setPlaceholderHint(null);
                   }}
                   onKeyDown={(e) => {
+                    if (e.key === "Backspace" && !text && selectedSkill) {
+                      e.preventDefault();
+                      setSelectedSkill(null);
+                      return;
+                    }
+                    if (outletSuggestions.open) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setOutletSelectedIdx((prev) => (prev + 1) % outletSuggestions.options.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setOutletSelectedIdx((prev) =>
+                          (prev - 1 + outletSuggestions.options.length) % outletSuggestions.options.length
+                        );
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setOutletDismissed(true);
+                        return;
+                      }
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        const chosen =
+                          outletSuggestions.options[
+                            Math.min(outletSelectedIdx, outletSuggestions.options.length - 1)
+                          ];
+                        if (chosen) {
+                          setSelectedSkill("/outlet");
+                          setText(`${chosen.label} `);
+                          setOutletSelectedIdx(0);
+                        }
+                        return;
+                      }
+                    }
+                    if (outletMenuSuggestions.open && outletMenuSuggestions.outlet) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setOutletSelectedIdx((prev) => (prev + 1) % outletMenuSuggestions.items.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setOutletSelectedIdx((prev) =>
+                          (prev - 1 + outletMenuSuggestions.items.length) % outletMenuSuggestions.items.length
+                        );
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setOutletDismissed(true);
+                        return;
+                      }
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        const chosenItem =
+                          outletMenuSuggestions.items[
+                            Math.min(outletSelectedIdx, outletMenuSuggestions.items.length - 1)
+                          ];
+                        if (chosenItem) {
+                          setSelectedSkill("/outlet");
+                          setText(
+                            `${outletMenuSuggestions.outlet.label} ${outletMenuSuggestions.qtyPrefix}${chosenItem.name} `
+                          );
+                          setOutletDismissed(true);
+                          setOutletSelectedIdx(0);
+                        }
+                        return;
+                      }
+                    }
                     // Prevent form submission on Enter / return key. Enter adds a newline instead.
                     if (e.key === "Enter" && !e.shiftKey) {
                       e.stopPropagation();

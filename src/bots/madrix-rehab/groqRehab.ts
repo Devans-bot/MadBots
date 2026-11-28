@@ -1,5 +1,6 @@
 import { getRehabPrompt } from "./prompt";
 import { cleanReply } from "@/lib/formatReply";
+import { callGroqGuarded } from "@/lib/groqGuard";
 
 export interface ChatMessage {
   role: "user" | "model" | "assistant";
@@ -61,53 +62,37 @@ export async function callGroqRehab(
       };
     }
 
-    try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: conversationMessages,
-          temperature: 0.6,
-        }),
-        signal,
-      });
+    const gRes = await callGroqGuarded({
+      model,
+      apiKey,
+      body: {
+        messages: conversationMessages,
+        temperature: 0.6,
+      },
+      signal,
+    });
 
-      if (!res.ok) {
-        const errorBody = await res.text().catch(() => "");
-        console.error(
-          `[Groq] Upstream failure provider=groq model=${model} status=${res.status} body=${errorBody.slice(0, 200)}`
-        );
-        lastStatus = res.status;
-        lastError = `HTTP ${res.status}`;
-        continue;
-      }
-
-      const data = await res.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (content) {
-        const cleaned = cleanReply(content);
-        if (cleaned.trim()) {
-          const elapsed = Math.round(performance.now() - start);
-          const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
-          return {
-            ok: true,
-            status: 200,
-            reply: cleaned,
-            responseTime,
-            modelUsed: model,
-          };
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Network error";
-      console.error(`[Groq] Fetch error provider=groq model=${model} status=500 body=${msg.slice(0, 200)}`);
-      lastStatus = signal?.aborted ? 408 : 500;
-      lastError = msg;
+    if (!gRes.ok) {
+      lastStatus = gRes.status;
+      lastError = gRes.error || `HTTP ${gRes.status}`;
       if (signal?.aborted) break;
+      continue;
+    }
+
+    const content = gRes.data?.choices?.[0]?.message?.content;
+    if (content) {
+      const cleaned = cleanReply(content);
+      if (cleaned.trim()) {
+        const elapsed = Math.round(performance.now() - start);
+        const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
+        return {
+          ok: true,
+          status: 200,
+          reply: cleaned,
+          responseTime,
+          modelUsed: model,
+        };
+      }
     }
   }
 

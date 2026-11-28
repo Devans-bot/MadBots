@@ -1,4 +1,14 @@
-import { getSupabaseAdmin } from "@/lib/supabase";
+import {
+  clearFoodLookupCache,
+  computeRecordMacros,
+  getUserFoodsList,
+  lookupFoodItem,
+  matchInRecords,
+  sortedTokenKey,
+  type FoodRecord,
+  type OutletTableName,
+} from "@/lib/foodLookup";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export interface ParsedItem {
   name: string;
@@ -10,22 +20,8 @@ export interface ParsedMealLog {
   isNonMeal?: boolean;
   needsClarification?: boolean;
   clarificationQuestion?: string;
+  usedMealLabels?: boolean;
   meals: { meal: number; items: ParsedItem[] }[];
-}
-
-export interface MacroEntry {
-  id?: string;
-  foodCommonId?: string | null;
-  name: string;
-  basis: "100g" | "100ml" | "serving" | "count";
-  servingSize: number;
-  gramsPerPiece?: number | null;
-  kcal: number;
-  protein: number;
-  carbs?: number | null;
-  fat?: number | null;
-  countStapleProtein?: boolean;
-  source: string;
 }
 
 export interface ComputedMealItem {
@@ -40,42 +36,17 @@ export interface ComputedMealItem {
   note: string;
 }
 
-export interface UnmatchedItemResult {
-  item: ParsedItem;
-  suggestion?: string;
+export interface WebSearchFoodCandidate {
+  name: string;
+  kcalPer100g: number;
+  proteinPer100g: number;
+  carbsPer100g: number | null;
+  fatPer100g: number | null;
+  sourceUrl: string;
 }
 
-const ZERO_PROTEIN_KEYWORDS = ["cooked rice", "rice", "cooked dal", "dal", "maggi"];
-
-const ALIASES: Record<string, string> = {
-  milk: "whole milk",
-  "cow milk": "whole milk",
-  "full cream milk": "whole milk",
-  egg: "whole egg",
-  eggs: "whole egg",
-  "whole eggs": "whole egg",
-  "eggs whole": "whole egg",
-  "boiled egg": "whole egg",
-  "boiled eggs": "whole egg",
-  soya: "soya chunks (dry)",
-  "soya chunk": "soya chunks (dry)",
-  "soya chunks": "soya chunks (dry)",
-  chicken: "chicken breast (raw)",
-  "chicken breast": "chicken breast (raw)",
-  rice: "cooked rice",
-  "rice cooked": "cooked rice",
-  dal: "cooked dal",
-  "dal cooked": "cooked dal",
-  goat: "goat meat (cooked)",
-  mutton: "goat meat (cooked)",
-  "aloo sabzi": "aloo sabji",
-  chana: "roasted chana",
-};
-
-const KEEP_TRAILING_S = new Set(["oats", "fries", "chips", "nuggets", "chunks"]);
-
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const userCache = new Map<string, { db: Map<string, MacroEntry>; expiresAt: number }>();
+const WEB_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const webSearchCache = new Map<string, { candidate: WebSearchFoodCandidate | null; expiresAt: number }>();
 
 export function isOwnerUser(userId?: string | null): boolean {
   const ownerId = process.env.OWNER_USER_ID?.trim();
@@ -83,279 +54,413 @@ export function isOwnerUser(userId?: string | null): boolean {
 }
 
 export function clearMacroDbCache(userId?: string): void {
-  if (userId) {
-    userCache.delete(userId);
-    return;
+  clearFoodLookupCache(userId);
+}
+
+const MEAL_LABEL_LINE_RE = /^\s*(?:breakfast|lunch|dinner|snacks?|meal\s*\d+)\s*(?:[:\-]\s*(.*)|$)/i;
+
+export function hasExplicitMealLabels(rawText: string): boolean {
+  return String(rawText || "")
+    .split(/\r?\n/)
+    .some((line) => MEAL_LABEL_LINE_RE.test(line));
+}
+
+export function dedupeMealItems(items: ParsedItem[]): ParsedItem[] {
+  const seen = new Set<string>();
+  const result: ParsedItem[] = [];
+  for (const item of items) {
+    const normName = sortedTokenKey(item.name) || item.name.toLowerCase().trim();
+    const key = `${normName}:${item.unit}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(item);
   }
-  userCache.clear();
+  return result;
 }
 
-export function normalizeFoodTokens(raw: string): string[] {
-  return String(raw || "")
-    .toLowerCase()
-    .replace(/[()[\]{},._/\\-]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((tok) => {
-      if (KEEP_TRAILING_S.has(tok)) return tok;
-      if (tok.length > 3 && tok.endsWith("ies")) return tok.slice(0, -3) + "y";
-      if (tok.length > 3 && tok.endsWith("es") && !tok.endsWith("ses")) return tok.slice(0, -1);
-      if (tok.length > 3 && tok.endsWith("s") && !tok.endsWith("ss")) return tok.slice(0, -1);
-      return tok;
-    });
-}
-
-export function bagOfWordsKey(raw: string): string {
-  return [...normalizeFoodTokens(raw)].sort().join(" ");
-}
-
-function diceSimilarity(a: string, b: string): number {
-  if (!a || !b) return 0;
-  if (a === b) return 1;
-  if (a.length < 2 || b.length < 2) return 0;
-  const bigramsA = new Map<string, number>();
-  for (let i = 0; i < a.length - 1; i++) {
-    const bg = a.slice(i, i + 2);
-    bigramsA.set(bg, (bigramsA.get(bg) || 0) + 1);
+export function normalizeParsedMealLog(parsed: ParsedMealLog, rawText?: string): ParsedMealLog {
+  if (!Array.isArray(parsed.meals) || parsed.meals.length === 0) return parsed;
+  const usedLabels = parsed.usedMealLabels ?? (rawText ? hasExplicitMealLabels(rawText) : parsed.meals.length > 1);
+  if (!usedLabels) {
+    const merged = dedupeMealItems(parsed.meals.flatMap((m) => m.items || []));
+    return {
+      ...parsed,
+      usedMealLabels: false,
+      meals: merged.length > 0 ? [{ meal: 1, items: merged }] : [],
+    };
   }
-  let intersection = 0;
-  for (let i = 0; i < b.length - 1; i++) {
-    const bg = b.slice(i, i + 2);
-    const count = bigramsA.get(bg) || 0;
-    if (count > 0) {
-      bigramsA.set(bg, count - 1);
-      intersection++;
+  return {
+    ...parsed,
+    usedMealLabels: true,
+    meals: parsed.meals.map((m, idx) => ({
+      meal: m.meal ?? idx + 1,
+      items: dedupeMealItems(m.items || []),
+    })),
+  };
+}
+
+/**
+ * Deterministic code parser for meal logs before calling any LLM.
+ * Handles "name qty unit" and "qty unit name" patterns separated by spaces, commas, "and", or newlines.
+ * Returns null if the text is a sentence/question or cannot be split confidently.
+ */
+export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null {
+  const text = String(rawText || "").trim();
+  if (!text) return null;
+
+  // Skip sentences, questions, and commands
+  if (
+    text.startsWith("/") ||
+    text.includes("?") ||
+    /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where|can you|please|explain|describe|show|list|make it|change)\b/i.test(
+      text
+    )
+  ) {
+    return null;
+  }
+
+  // One message is one meal unless explicit meal label lines are present (breakfast, lunch, dinner, snack, meal 2)
+  const usedMealLabels = hasExplicitMealLabels(text);
+  let blocks: string[];
+  if (!usedMealLabels) {
+    blocks = [text];
+  } else {
+    blocks = [];
+    let currentLines: string[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      const labelMatch = line.match(MEAL_LABEL_LINE_RE);
+      if (labelMatch) {
+        if (currentLines.length > 0) {
+          blocks.push(currentLines.join("\n").trim());
+          currentLines = [];
+        }
+        const rest = (labelMatch[1] || "").trim();
+        if (rest) currentLines.push(rest);
+      } else if (line.trim()) {
+        currentLines.push(line);
+      }
     }
+    if (currentLines.length > 0) {
+      blocks.push(currentLines.join("\n").trim());
+    }
+    blocks = blocks.filter(Boolean);
   }
-  return (2 * intersection) / (a.length - 1 + (b.length - 1));
+
+  const meals: { meal: number; items: ParsedItem[] }[] = [];
+
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    let block = blocks[bIdx].trim();
+    if (!block) continue;
+
+    // Normalize separators (",", "&", "and", newlines) into spaces while keeping token structure
+    block = block.replace(/[\r\n,]+/g, " ").replace(/\s+&\s+|\s+and\s+/gi, " ").trim();
+
+    // Match either:
+    // 1) <name> <qty><unit?>   e.g. "banana 100gm", "eggs whole 4", "milk 400ml"
+    // 2) <qty><unit?> <name>   e.g. "100g oats", "1 classic zinger burger", "400ml milk"
+    const unitRe = "(?:gm|gms|g|grams|gram|ml|l|pcs|pc|piece|pieces|egg|eggs|scoop|scoops|count)";
+    const tokenStream = block.split(/\s+/);
+
+    const items: ParsedItem[] = [];
+    let i = 0;
+
+    while (i < tokenStream.length) {
+      // Case A: starts with number (e.g., "100gm oats" or "1 classic zinger burger")
+      const leadingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
+      if (leadingNumMatch) {
+        const qty = parseFloat(leadingNumMatch[1]);
+        let unitToken = leadingNumMatch[2] || "";
+        i++;
+        if (!unitToken && i < tokenStream.length && new RegExp(`^${unitRe}$`, "i").test(tokenStream[i])) {
+          unitToken = tokenStream[i];
+          i++;
+        }
+        const nameTokens: string[] = [];
+        while (
+          i < tokenStream.length &&
+          !/^\d+(?:\.\d+)?/.test(tokenStream[i])
+        ) {
+          nameTokens.push(tokenStream[i]);
+          i++;
+        }
+        if (nameTokens.length === 0) return null;
+        items.push({
+          name: nameTokens.join(" "),
+          qty,
+          unit: mapUnitToken(unitToken),
+        });
+        continue;
+      }
+
+      // Case B: <name tokens...> <qty><unit?>
+      const nameTokens: string[] = [];
+      while (i < tokenStream.length && !/^\d+(?:\.\d+)?/.test(tokenStream[i])) {
+        nameTokens.push(tokenStream[i]);
+        i++;
+      }
+      if (nameTokens.length === 0 || i >= tokenStream.length) {
+        return null; // Unpaired trailing words -> let Groq parser handle or reject
+      }
+
+      const trailingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
+      if (!trailingNumMatch) return null;
+
+      const qty = parseFloat(trailingNumMatch[1]);
+      let unitToken = trailingNumMatch[2] || "";
+      i++;
+      if (!unitToken && i < tokenStream.length && new RegExp(`^${unitRe}$`, "i").test(tokenStream[i])) {
+        unitToken = tokenStream[i];
+        i++;
+      }
+
+      items.push({
+        name: nameTokens.join(" "),
+        qty,
+        unit: mapUnitToken(unitToken),
+      });
+    }
+
+    const dedupedItems = dedupeMealItems(items);
+    if (dedupedItems.length === 0) return null;
+    meals.push({ meal: bIdx + 1, items: dedupedItems });
+  }
+
+  if (meals.length === 0) return null;
+  return { isNonMeal: false, usedMealLabels, meals };
+}
+
+function mapUnitToken(rawUnit: string): "g" | "ml" | "count" {
+  const u = rawUnit.toLowerCase();
+  if (u === "ml" || u === "l") return "ml";
+  if (u === "g" || u === "gm" || u === "gms" || u === "gram" || u === "grams") return "g";
+  return "count";
+}
+
+export async function searchOpenFoodFactsCached(
+  rawQuery: string,
+  signal?: AbortSignal
+): Promise<WebSearchFoodCandidate | null> {
+  const key = String(rawQuery || "").toLowerCase().trim();
+  if (!key) return null;
+
+  const cached = webSearchCache.get(key);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.candidate;
+  }
+
+  try {
+    const headers = { "User-Agent": "MaDbotS/3.0 (madbots.local)" };
+    const timeoutSignal = AbortSignal.timeout(8000);
+    const reqSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
+    const endpoints = [
+      `https://search.openfoodfacts.org/search?q=${encodeURIComponent(key)}&page_size=5&fields=product_name,code,nutriments`,
+      `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
+        key
+      )}&search_simple=1&action=process&json=1&page_size=5`,
+    ];
+
+    for (const url of endpoints) {
+      const res = await fetch(url, { headers, signal: reqSignal }).catch(() => null);
+      if (!res || !res.ok) continue;
+
+      const data = (await res.json().catch(() => null)) as {
+        hits?: Array<{
+          product_name?: string;
+          code?: string;
+          nutriments?: Record<string, number | undefined>;
+        }>;
+        products?: Array<{
+          product_name?: string;
+          code?: string;
+          nutriments?: Record<string, number | undefined>;
+        }>;
+      } | null;
+
+      const list = data?.hits || data?.products || [];
+      for (const p of list) {
+        const n = p.nutriments || {};
+        const kcal = Number(n["energy-kcal_100g"] ?? n["energy-kcal"]);
+        const prot = Number(n["proteins_100g"] ?? n["proteins"]);
+        if (Number.isFinite(kcal) && kcal > 0 && Number.isFinite(prot)) {
+          const candidate: WebSearchFoodCandidate = {
+            name: String(p.product_name || rawQuery)
+              .replace(/<[^>]*>/g, "")
+              .trim()
+              .slice(0, 60),
+            kcalPer100g: Math.round(kcal * 10) / 10,
+            proteinPer100g: Math.round(prot * 10) / 10,
+            carbsPer100g:
+              n["carbohydrates_100g"] != null ? Math.round(Number(n["carbohydrates_100g"]) * 10) / 10 : null,
+            fatPer100g: n["fat_100g"] != null ? Math.round(Number(n["fat_100g"]) * 10) / 10 : null,
+            sourceUrl: p.code
+              ? `https://world.openfoodfacts.org/product/${encodeURIComponent(p.code)}`
+              : "https://world.openfoodfacts.org",
+          };
+          webSearchCache.set(key, { candidate, expiresAt: Date.now() + WEB_CACHE_TTL_MS });
+          return candidate;
+        }
+      }
+    }
+
+    webSearchCache.set(key, { candidate: null, expiresAt: Date.now() + WEB_CACHE_TTL_MS });
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function ensureUserFoodsSeeded(userId: string): Promise<void> {
-  const admin = getSupabaseAdmin();
-  if (!admin) return;
-
-  const { count, error } = await admin
+  const supabase = await createSupabaseServerClient();
+  const { count } = await supabase
     .from("user_foods")
     .select("id", { count: "exact", head: true })
     .eq("user_id", userId);
-
-  if (error) {
-    console.error("[calculateMacros] Failed to check user_foods count:", error.message);
-    return;
-  }
-
   if ((count ?? 0) === 0) {
-    const { error: rpcErr } = await admin.rpc("copy_common_foods_for_user", { uid: userId });
-    if (rpcErr) {
-      console.error("[calculateMacros] copy_common_foods_for_user failed:", rpcErr.message);
-    }
+    await supabase.rpc("copy_common_foods_for_user", { uid: userId });
   }
 }
 
-export async function loadUserFoodsDb(userId: string): Promise<Map<string, MacroEntry>> {
-  const cached = userCache.get(userId);
-  if (cached && Date.now() < cached.expiresAt) {
-    return cached.db;
-  }
-
-  const db = new Map<string, MacroEntry>();
-  const admin = getSupabaseAdmin();
-  if (!admin) return db;
-
-  await ensureUserFoodsSeeded(userId);
-
-  const { data, error } = await admin
-    .from("user_foods")
-    .select(
-      "id, food_common_id, display_name, kcal_per_100g, protein_per_100g, carbs_per_100g, fat_per_100g, serving_g, serving_ml, grams_per_piece, source, count_staple_protein"
-    )
-    .eq("user_id", userId);
-
-  if (error) {
-    console.error("[calculateMacros] Failed to load user_foods:", error.message);
-    return db;
-  }
-
-  for (const row of data || []) {
-    const name = String(row.display_name || "").trim();
-    if (!name) continue;
-    const basis: MacroEntry["basis"] = row.serving_ml
-      ? "100ml"
-      : row.grams_per_piece && !row.serving_g
-        ? "count"
-        : "100g";
-
-    db.set(name.toLowerCase(), {
-      id: String(row.id),
-      foodCommonId: row.food_common_id ? String(row.food_common_id) : null,
-      name,
-      basis,
-      servingSize: 100,
-      gramsPerPiece:
-        row.grams_per_piece != null
-          ? Number(row.grams_per_piece)
-          : row.serving_g != null
-            ? Number(row.serving_g)
-            : null,
-      kcal: Number(row.kcal_per_100g) || 0,
-      protein: Number(row.protein_per_100g) || 0,
-      carbs: row.carbs_per_100g != null ? Number(row.carbs_per_100g) : null,
-      fat: row.fat_per_100g != null ? Number(row.fat_per_100g) : null,
-      countStapleProtein: Boolean(row.count_staple_protein),
-      source: String(row.source || "user_foods"),
-    });
-  }
-
-  userCache.set(userId, { db, expiresAt: Date.now() + CACHE_TTL_MS });
-  return db;
+export async function loadUserFoodsDb(userId: string): Promise<Map<string, FoodRecord>> {
+  return loadDatabases(userId);
 }
 
-/**
- * Unified database loader: uses user_foods for ALL users including the owner.
- */
-export async function loadDatabases(userId?: string | null): Promise<Map<string, MacroEntry>> {
-  if (!userId) return new Map();
-  return loadUserFoodsDb(userId);
+export function findFoodMatch(db: Map<string, FoodRecord>, rawName: string): FoodRecord | undefined {
+  return matchInRecords(Array.from(db.values()), rawName)?.entry;
 }
 
-/**
- * Matches a food name using:
- * 1. Exact key & alias match
- * 2. Word-order-independent & plural-stripped bag-of-words match (e.g. "rice cooked" -> "Cooked rice", "eggs whole" -> "Whole egg")
- * 3. Token-subset match when unambiguous
- * 4. Fuzzy similarity suggestion ("Did you mean X?") without false-matching
- */
-export function findFoodMatchWithSuggestion(
-  db: Map<string, MacroEntry>,
-  rawName: string
-): { entry?: MacroEntry; suggestion?: string } {
-  const normalized = String(rawName || "").toLowerCase().trim();
-  if (!normalized) return {};
-
-  const queryBag = bagOfWordsKey(normalized);
-  const aliasTarget = ALIASES[normalized] ?? ALIASES[queryBag];
-
-  // 1. Direct & alias match
-  const direct = db.get(normalized) ?? (aliasTarget ? db.get(aliasTarget) : undefined);
-  if (direct) return { entry: direct };
-
-  // 2. Bag-of-words match (ignores word order & plurals)
-  const queryTokens = normalizeFoodTokens(normalized);
-  for (const entry of db.values()) {
-    const entryBag = bagOfWordsKey(entry.name);
-    if (entryBag === queryBag) {
-      return { entry };
-    }
-    if (aliasTarget && bagOfWordsKey(aliasTarget) === entryBag) {
-      return { entry };
-    }
-  }
-
-  // 3. All query tokens appear in entry tokens (only if query has >= 1 meaningful token and match is tight)
-  const subsetMatches: MacroEntry[] = [];
-  for (const entry of db.values()) {
-    const entryTokens = normalizeFoodTokens(entry.name);
-    if (
-      queryTokens.length > 0 &&
-      queryTokens.every((qt) => entryTokens.includes(qt)) &&
-      entryTokens.length - queryTokens.length <= 1
-    ) {
-      subsetMatches.push(entry);
-    }
-  }
-  if (subsetMatches.length === 1) {
-    return { entry: subsetMatches[0] };
-  }
-
-  // 4. Fuzzy similarity for "Did you mean X?" suggestion (threshold 0.55)
-  let bestScore = 0;
-  let bestName: string | undefined;
-  for (const entry of db.values()) {
-    const entryBag = bagOfWordsKey(entry.name);
-    const score = Math.max(
-      diceSimilarity(normalized, entry.name.toLowerCase()),
-      diceSimilarity(queryBag, entryBag)
-    );
-    if (score > bestScore) {
-      bestScore = score;
-      bestName = entry.name;
-    }
-  }
-
-  if (bestScore >= 0.55 && bestName) {
-    return { suggestion: bestName };
-  }
-
-  return {};
+export function computeItemMacros(entry: FoodRecord, qty: number, unit: string) {
+  const safeUnit: "g" | "ml" | "count" =
+    unit === "ml" ? "ml" : unit === "count" ? "count" : "g";
+  const res = computeRecordMacros(entry, qty, safeUnit);
+  return {
+    kcal: res.kcal,
+    protein: res.protein,
+    carbs: res.carbs,
+    fat: res.fat,
+    note: res.zeroedProtein ? "Protein excluded per rule" : entry.sourceType,
+  };
 }
 
-export function findFoodMatch(db: Map<string, MacroEntry>, rawName: string): MacroEntry | undefined {
-  return findFoodMatchWithSuggestion(db, rawName).entry;
-}
-
-export function computeItemMacros(entry: MacroEntry, qty: number, unit: string) {
-  let multiplier = 1;
-  if (entry.basis === "100g" || entry.basis === "100ml") {
-    if (unit === "count") {
-      const pieceGrams =
-        entry.gramsPerPiece ?? (entry.name.toLowerCase() === "roti" ? 40 : entry.servingSize || 100);
-      multiplier = (qty * pieceGrams) / (entry.servingSize || 100);
-    } else {
-      multiplier = qty / (entry.servingSize || 100);
-    }
-  } else {
-    multiplier = qty / (entry.servingSize || 1);
+export async function loadDatabases(userId?: string | null): Promise<Map<string, FoodRecord>> {
+  const map = new Map<string, FoodRecord>();
+  if (!userId) return map;
+  const rows = await getUserFoodsList(userId);
+  for (const r of rows) {
+    map.set(r.name.toLowerCase(), r);
   }
-
-  const kcal = entry.kcal * multiplier;
-  const isZeroProtein =
-    ZERO_PROTEIN_KEYWORDS.some((kw) => entry.name.toLowerCase().includes(kw)) &&
-    !entry.countStapleProtein;
-  const protein = isZeroProtein ? 0 : entry.protein * multiplier;
-  const carbs = entry.carbs != null ? entry.carbs * multiplier : null;
-  const fat = entry.fat != null ? entry.fat * multiplier : null;
-  const note = isZeroProtein ? "Protein excluded per rule" : entry.source;
-
-  return { kcal, protein, carbs, fat, note };
+  return map;
 }
 
 export async function calculateMeals(
   parsed: ParsedMealLog,
   userId?: string | null,
-  options?: { includeBk?: boolean }
-) {
-  const rawDb = await loadDatabases(userId);
-  const db = new Map<string, MacroEntry>();
-  const includeBk = Boolean(options?.includeBk);
-
-  for (const [k, v] of rawDb.entries()) {
-    const isBk = /burger\s*king|bk\s*india|whopper/i.test(`${v.name} ${v.source}`);
-    if (isBk && !includeBk) continue;
-    db.set(k, v);
+  options?: {
+    preferredOutlet?: OutletTableName;
+    enableAutoSearch?: boolean;
+    onFoundAny?: () => void;
+    onAutoSearchStart?: () => void;
+    onAutoSearchDone?: () => void;
+    signal?: AbortSignal;
   }
-
+) {
   const rows: string[] = [];
-  const unmatched: ParsedItem[] = [];
-  const unmatchedDetails: UnmatchedItemResult[] = [];
+  const notFoundItems: ParsedItem[] = [];
+  const webAddedItems: Array<{ item: ParsedItem; candidate: WebSearchFoodCandidate }> = [];
+  const fuzzyNotes: string[] = [];
   const items: ComputedMealItem[] = [];
-  const multiMeal = (parsed.meals?.length ?? 0) > 1;
+  const multiMeal = (parsed.meals?.length ?? 0) > 1 && parsed.usedMealLabels !== false;
 
   let totalKcal = 0;
   let totalProtein = 0;
+  let foundNotified = false;
+  let autoSearchNotified = false;
+  let autoSearchCount = 0;
+
+  // First pass: look up every item in user_foods -> outlets -> grocery -> protein_powders
+  const pendingAutoSearch: Array<{ meal: number; item: ParsedItem }> = [];
 
   for (const group of parsed.meals || []) {
     for (const item of group.items || []) {
-      const { entry, suggestion } = findFoodMatchWithSuggestion(db, item.name);
+      const match = userId
+        ? await lookupFoodItem(userId, item.name, { preferredOutlet: options?.preferredOutlet })
+        : null;
 
-      if (!entry) {
-        unmatched.push(item);
-        unmatchedDetails.push({ item, suggestion });
+      if (!match) {
+        pendingAutoSearch.push({ meal: group.meal, item });
         continue;
       }
 
+      if (!foundNotified) {
+        foundNotified = true;
+        options?.onFoundAny?.();
+      }
+
+      if (match.displayMatchNote) {
+        fuzzyNotes.push(match.displayMatchNote);
+      }
+
       const qty = Number(item.qty) || 1;
-      const { kcal, protein, carbs, fat, note } = computeItemMacros(entry, qty, item.unit);
+      const calc = computeRecordMacros(match.entry, qty, item.unit);
+
+      totalKcal += calc.kcal;
+      totalProtein += calc.protein;
+
+      const kcalFormatted = Math.round(calc.kcal);
+      const proteinFormatted = Number.isInteger(Number(calc.protein.toFixed(1)))
+        ? String(Math.round(calc.protein))
+        : calc.protein.toFixed(1);
+      const unitLabel = item.unit === "count" ? "pc" : item.unit;
+      const displayName = multiMeal ? `Meal ${group.meal}: ${match.entry.name}` : match.entry.name;
+      const note = calc.zeroedProtein
+        ? "Protein excluded per rule"
+        : match.displayMatchNote
+          ? match.displayMatchNote
+          : match.entry.sourceType;
+
+      items.push({
+        meal: group.meal,
+        name: match.entry.name,
+        qty,
+        unit: item.unit,
+        kcal: Math.round(calc.kcal * 100) / 100,
+        protein: Math.round(calc.protein * 100) / 100,
+        carbs: calc.carbs != null ? Math.round(calc.carbs * 100) / 100 : null,
+        fat: calc.fat != null ? Math.round(calc.fat * 100) / 100 : null,
+        note,
+      });
+
+      rows.push(
+        `| ${displayName} | ${qty} ${unitLabel} | ${kcalFormatted} kcal | ${proteinFormatted} g | ${note} |`
+      );
+    }
+  }
+
+  // Second pass: automatic OpenFoodFacts web search (up to 3 per message)
+  if (pendingAutoSearch.length > 0 && options?.enableAutoSearch !== false) {
+    for (const pending of pendingAutoSearch) {
+      if (autoSearchCount >= 3) {
+        notFoundItems.push(pending.item);
+        continue;
+      }
+
+      if (!autoSearchNotified) {
+        autoSearchNotified = true;
+        options?.onAutoSearchStart?.();
+      }
+
+      autoSearchCount++;
+      const candidate = await searchOpenFoodFactsCached(pending.item.name, options?.signal);
+
+      if (!candidate) {
+        notFoundItems.push(pending.item);
+        continue;
+      }
+
+      const qty = Number(pending.item.qty) || 1;
+      const mult = pending.item.unit === "count" ? qty : qty / 100;
+      const kcal = candidate.kcalPer100g * mult;
+      const protein = candidate.proteinPer100g * mult;
 
       totalKcal += kcal;
       totalProtein += protein;
@@ -364,68 +469,49 @@ export async function calculateMeals(
       const proteinFormatted = Number.isInteger(Number(protein.toFixed(1)))
         ? String(Math.round(protein))
         : protein.toFixed(1);
-      const displayName = multiMeal ? `Meal ${group.meal}: ${entry.name}` : entry.name;
+      const unitLabel = pending.item.unit === "count" ? "pc" : pending.item.unit;
+      const displayName = multiMeal ? `Meal ${pending.meal}: ${candidate.name}` : candidate.name;
+      const note = "Web estimate (not verified)";
 
+      webAddedItems.push({ item: pending.item, candidate });
       items.push({
-        meal: group.meal,
-        name: entry.name,
+        meal: pending.meal,
+        name: candidate.name,
         qty,
-        unit: item.unit,
+        unit: pending.item.unit,
         kcal: Math.round(kcal * 100) / 100,
         protein: Math.round(protein * 100) / 100,
-        carbs: carbs != null ? Math.round(carbs * 100) / 100 : null,
-        fat: fat != null ? Math.round(fat * 100) / 100 : null,
+        carbs: candidate.carbsPer100g != null ? Math.round(candidate.carbsPer100g * mult * 100) / 100 : null,
+        fat: candidate.fatPer100g != null ? Math.round(candidate.fatPer100g * mult * 100) / 100 : null,
         note,
       });
 
       rows.push(
-        `| ${displayName} | ${qty} ${item.unit} | ${kcalFormatted} kcal | ${proteinFormatted} g | ${note} |`
+        `| ${displayName} | ${qty} ${unitLabel} | ${kcalFormatted} kcal | ${proteinFormatted} g | ${note} |`
       );
+    }
+    if (webAddedItems.length > 0) {
+      options?.onAutoSearchDone?.();
+    }
+  } else {
+    for (const p of pendingAutoSearch) {
+      notFoundItems.push(p.item);
     }
   }
 
-  // Never show totals if ANY item is unmatched or if nothing was matched
-  if (unmatched.length > 0) {
-    const parts: string[] = [];
-    if (rows.length > 0) {
-      parts.push(
-        "### Matched Items (Partial — Total hidden until all items resolve)",
-        "| Food Item | Quantity | Calories | Protein | Notes |",
-        "| :--- | :--- | :--- | :--- | :--- |",
-        ...rows,
-        ""
-      );
-    }
-    parts.push("### Unmatched Items");
-    for (const u of unmatchedDetails) {
-      if (u.suggestion) {
-        parts.push(
-          `- **${u.item.name}** is not in your table. Did you mean **${u.suggestion}**? Or use \`/Add\` to enter it, or \`/Search\` to look it up.`
-        );
-      } else {
-        parts.push(
-          `- **${u.item.name}** is not in your table. Use \`/Add\` to enter it, or \`/Search\` to look it up.`
-        );
-      }
-    }
-
+  if (items.length === 0 && notFoundItems.length > 0) {
+    const missingList = notFoundItems.map((u) => `- **${u.name}** (not found)`).join("\n");
     return {
-      markdown: parts.join("\n"),
-      unmatched,
-      unmatchedDetails,
+      markdown: `### Missing Items\n${missingList}\n\nCould not find nutrition data for these items.`,
+      unmatched: notFoundItems,
       items,
+      webAddedItems,
       hasTotal: false,
     };
   }
 
   if (items.length === 0) {
-    return {
-      markdown: "",
-      unmatched,
-      unmatchedDetails,
-      items,
-      hasTotal: false,
-    };
+    return { markdown: "", unmatched: notFoundItems, items, webAddedItems, hasTotal: false };
   }
 
   const finalKcal = Math.round(totalKcal);
@@ -433,16 +519,41 @@ export async function calculateMeals(
     ? String(Math.round(totalProtein))
     : totalProtein.toFixed(1);
 
-  const markdown = [
-    "### Nutritional Breakdown",
+  const lines: string[] = ["### Nutritional Breakdown"];
+  if (fuzzyNotes.length > 0) {
+    lines.push(fuzzyNotes.join(" · "));
+  }
+  lines.push(
     "| Food Item | Quantity | Calories | Protein | Notes |",
     "| :--- | :--- | :--- | :--- | :--- |",
-    ...rows,
-    "",
-    "***Macros :***  ",
-    `${finalKcal} cal,  `,
-    `${finalProtein}gm protein`,
-  ].join("\n");
+    ...rows
+  );
 
-  return { markdown, unmatched, unmatchedDetails, items, hasTotal: true };
+  if (notFoundItems.length > 0) {
+    lines.push(
+      "",
+      "**Not found (excluded from total):** " + notFoundItems.map((u) => u.name).join(", "),
+      "",
+      "***Partial total (excludes missing items) :***  ",
+      `${finalKcal} cal,  `,
+      `${finalProtein}gm protein`
+    );
+  } else {
+    lines.push("", "***Macros :***  ", `${finalKcal} cal,  `, `${finalProtein}gm protein`);
+  }
+
+  if (webAddedItems.length > 0) {
+    lines.push("");
+    for (const w of webAddedItems) {
+      lines.push(`Want me to add ${w.item.name} to your database?`);
+    }
+  }
+
+  return {
+    markdown: lines.join("\n"),
+    unmatched: notFoundItems,
+    items,
+    webAddedItems,
+    hasTotal: notFoundItems.length === 0,
+  };
 }

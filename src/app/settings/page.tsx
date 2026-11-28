@@ -117,6 +117,9 @@ export default function SettingsPage() {
 
             {/* User Profile & Synced Apps */}
             <UserProfileSettingsCard />
+            <p className="px-1 text-[12px] text-[var(--ui-muted)]">
+              Chats are kept for 24 hours, then deleted automatically.
+            </p>
 
             {/* Section 1: Dark Mode Switch */}
             <div className="settings-card bg-[var(--ui-card)] p-5 rounded-2xl shadow-sm space-y-4 border border-[var(--ui-border)]">

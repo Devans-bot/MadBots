@@ -5,7 +5,18 @@ import { PROMPTS } from "@/lib/prompts";
 import { generateWithFallback } from "@/lib/gemini";
 import { cleanReply } from "@/lib/formatReply";
 import { runSlashSkills } from "@/lib/skills";
-import { calculateMeals, isOwnerUser, loadDatabases, type ParsedMealLog } from "@/lib/calculateMacros";
+import {
+  calculateMeals,
+  clearMacroDbCache,
+  loadDatabases,
+  normalizeParsedMealLog,
+  parseMealLogDeterministic,
+  searchOpenFoodFactsCached,
+  type ParsedMealLog,
+} from "@/lib/calculateMacros";
+import { parseOutletCommand } from "@/lib/outlets";
+import { getSupabaseAdmin } from "@/lib/supabase";
+import { callGroqGuarded } from "@/lib/groqGuard";
 import { MACROS_TOOLS, handleMacrosToolCall } from "@/bots/madrix-macros/tools";
 import { callGroqMacroChief } from "@/bots/madrix-macros/groqMacro";
 import { callGroqBhima } from "@/bots/bhima-coach/groqBhima";
@@ -103,10 +114,10 @@ async function handleShowMyTableIntent(
   };
 
   for (const entry of db.values()) {
-    const cat = labelMap[entry.source] || entry.source || "Other";
+    const cat = labelMap[entry.sourceType] || entry.sourceType || "Other";
     if (!grouped.has(cat)) grouped.set(cat, []);
     grouped.get(cat)!.push(
-      `- **${entry.name}** — ${entry.kcal} kcal, ${entry.protein}g protein (per 100g)`
+      `- **${entry.name}** — ${entry.kcalPer100g ?? entry.kcalPerPiece ?? 0} kcal, ${entry.proteinPer100g ?? entry.proteinPerPiece ?? 0}g protein`
     );
   }
 
@@ -121,106 +132,253 @@ async function handleShowMyTableIntent(
   return { handled: true, reply: sections.join("\n") };
 }
 
+const GROQ_PARSER_CACHE_TTL_MS = 10 * 60 * 1000;
+const groqParserCache = new Map<string, { parsed: ParsedMealLog; expiresAt: number }>();
+
+async function handlePendingWebSaveConfirmation(
+  userText: string,
+  messages: Msg[],
+  userId?: string | null
+): Promise<{ handled: boolean; reply?: string }> {
+  if (!userId) return { handled: false };
+  if (!/^(yes|yep|yeah|sure|ok|please|add it|save it|do it)\b/i.test(userText.trim())) {
+    return { handled: false };
+  }
+  const lastModelMsg = [...messages].reverse().find((m) => m.role === "model")?.text ?? "";
+  const askMatches = Array.from(lastModelMsg.matchAll(/Want me to add (.+?) to your database\?/gi));
+  if (askMatches.length === 0) return { handled: false };
+
+  const admin = getSupabaseAdmin();
+  if (!admin) return { handled: false };
+
+  const savedNames: string[] = [];
+  for (const m of askMatches) {
+    const itemName = m[1].trim();
+    const candidate = await searchOpenFoodFactsCached(itemName);
+    if (!candidate) continue;
+
+    const { error } = await admin.from("user_foods").upsert(
+      {
+        user_id: userId,
+        display_name: candidate.name,
+        kcal_per_100g: candidate.kcalPer100g,
+        protein_per_100g: candidate.proteinPer100g,
+        carbs_per_100g: candidate.carbsPer100g,
+        fat_per_100g: candidate.fatPer100g,
+        source: "search",
+        count_staple_protein: false,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id,display_name" }
+    );
+    if (!error) savedNames.push(candidate.name);
+  }
+
+  if (savedNames.length > 0) {
+    clearMacroDbCache(userId);
+    return {
+      handled: true,
+      reply: `Saved **${savedNames.join(", ")}** to your database (\`source: search\`, \`verified: false\`).`,
+    };
+  }
+  return { handled: true, reply: "Could not save the item right now. Try `/Add` instead." };
+}
+
 async function tryHybridMacrosPipeline(
   userText: string,
+  messages: Msg[],
   signal: AbortSignal,
-  userId?: string | null
-): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[] }> {
+  userId?: string | null,
+  onStatus?: (text: string) => void
+): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
   const showTable = await handleShowMyTableIntent(userText, userId);
   if (showTable.handled) return showTable;
 
-  const apiKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
-  if (!apiKey || !userText.trim()) return { handled: false };
-
-  // Bypass hybrid fast-path for detailed explanations, DB updates, or multi-turn session edits
-  if (
-    /\b(detail|detailed|explain|describe|breakdown|why|add|update|save|change|edit|remove|delete|db|database)\b/i.test(
-      userText
-    )
-  ) {
-    return { handled: false };
-  }
-
-  let parserSoul = "";
-  try {
-    if (fs.existsSync(PARSER_SOUL_PATH)) {
-      parserSoul = fs.readFileSync(PARSER_SOUL_PATH, "utf-8");
+  // Handle /log <meal> prefix (marks message as a meal log for /verify-macros)
+  let workingText = userText;
+  const logCmdMatch = workingText.trim().match(/^\/log\b\s*([\s\S]*)$/i);
+  if (logCmdMatch) {
+    workingText = logCmdMatch[1].trim();
+    if (!workingText) {
+      return {
+        handled: true,
+        reply: "Type your meal after `/log`, e.g. `/log 100g oats and 4 whole eggs`.",
+      };
     }
-  } catch {
-    return { handled: false };
   }
-  if (!parserSoul) return { handled: false };
 
-  try {
-    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: "openai/gpt-oss-20b",
-        temperature: 0,
-        include_reasoning: false,
-        reasoning_effort: "low",
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: parserSoul },
-          { role: "user", content: userText },
-        ],
-      }),
+  // Handle /outlet <Outlet> <food> before LLM (0 Groq calls)
+  const outletCmd = parseOutletCommand(workingText);
+  if (outletCmd) {
+    if (!outletCmd.outlet || !outletCmd.foodQuery) {
+      return {
+        handled: true,
+        reply: "Pick an outlet and type a food item, e.g. `/outlet KFC 1 classic zinger burger`.",
+      };
+    }
+    onStatus?.("Finding food items...");
+    const parsedOutletMeal =
+      parseMealLogDeterministic(outletCmd.foodQuery) ?? {
+        meals: [{ meal: 1, items: [{ name: outletCmd.foodQuery, qty: 1, unit: "count" }] }],
+      };
+    const { markdown, unmatched, items } = await calculateMeals(parsedOutletMeal, userId, {
+      preferredOutlet: outletCmd.outlet.table,
+      enableAutoSearch: true,
+      onFoundAny: () => onStatus?.("Food items found, calculating macros..."),
+      onAutoSearchStart: () => onStatus?.("Using auto search for missing items..."),
+      onAutoSearchDone: () => onStatus?.("Food items found, calculating macros..."),
       signal,
     });
+    return {
+      handled: true,
+      reply: markdown,
+      computedItems: items.length > 0 && unmatched.length === 0 ? items : undefined,
+      modelUsed: "ts-outlet-lookup",
+    };
+  }
 
-    if (!res.ok) {
+  const saveConfirm = await handlePendingWebSaveConfirmation(userText, messages, userId);
+  if (saveConfirm.handled) return saveConfirm;
+
+  // Handle short follow-up edit like "make it 2" / "change to 2"
+  const editMatch = workingText.trim().match(/^(?:make it|change(?: it)? to)\s+(\d+(?:\.\d+)?)\s*(g|gm|ml|pc|pcs)?$/i);
+  let effectiveText = workingText;
+  if (editMatch) {
+    const prevUser = [...messages]
+      .reverse()
+      .find((m) => m.role === "user" && m.text.trim() !== userText.trim())?.text;
+    const prevParsed = prevUser ? parseMealLogDeterministic(prevUser) : null;
+    if (prevParsed && prevParsed.meals.length === 1 && prevParsed.meals[0].items.length === 1) {
+      const nextQty = parseFloat(editMatch[1]);
+      prevParsed.meals[0].items[0].qty = nextQty;
+      onStatus?.("Finding food items...");
+      const { markdown, items, hasTotal } = await calculateMeals(prevParsed, userId, {
+        onFoundAny: () => onStatus?.("Food items found, calculating macros..."),
+        onAutoSearchStart: () => onStatus?.("Using auto search for missing items..."),
+        signal,
+      });
+      return {
+        handled: true,
+        reply: markdown,
+        computedItems: hasTotal ? items : undefined,
+        modelUsed: "ts-deterministic",
+      };
+    }
+  }
+
+  // 1. Try deterministic code parser first (0 Groq calls)
+  let parsed = parseMealLogDeterministic(effectiveText);
+  let usedGroqParser = false;
+
+  if (!parsed) {
+    // Skip Groq parser for obvious non-meal greetings, questions, or commands
+    if (
+      !effectiveText.trim() ||
+      effectiveText.trim().startsWith("/") ||
+      effectiveText.includes("?") ||
+      /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where)\b/i.test(effectiveText.trim())
+    ) {
       return { handled: false };
     }
 
-    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-    const rawJson = data?.choices?.[0]?.message?.content;
-    if (!rawJson) return { handled: false };
+    // 2. Check 10-minute Groq parser cache
+    const normCacheKey = effectiveText.toLowerCase().replace(/\s+/g, " ").trim();
+    const cachedParse = groqParserCache.get(normCacheKey);
+    if (cachedParse && Date.now() < cachedParse.expiresAt) {
+      parsed = cachedParse.parsed;
+    } else {
+      const apiKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+      if (!apiKey) return { handled: false };
 
-    const parsed = JSON.parse(rawJson) as ParsedMealLog;
-    if (parsed.needsClarification && parsed.clarificationQuestion) {
-      return { handled: true, reply: parsed.clarificationQuestion };
-    }
-
-    const totalParsedItems = Array.isArray(parsed.meals)
-      ? parsed.meals.reduce((acc, m) => acc + (Array.isArray(m.items) ? m.items.length : 0), 0)
-      : 0;
-    if (parsed.isNonMeal || !Array.isArray(parsed.meals) || totalParsedItems === 0) {
-      return { handled: false };
-    }
-
-    // Ambiguity check: e.g. "40gm eggs" -> ask instead of guessing
-    for (const grp of parsed.meals) {
-      for (const it of grp.items || []) {
-        if (/\begg\b/i.test(it.name) && it.unit === "g" && it.qty > 0 && it.qty <= 60) {
-          return {
-            handled: true,
-            reply: `"${it.qty}${it.unit} ${it.name}" is ambiguous — did you mean ${it.qty} g of egg or 1 whole egg?`,
-          };
+      let parserSoul = "";
+      try {
+        if (fs.existsSync(PARSER_SOUL_PATH)) {
+          parserSoul = fs.readFileSync(PARSER_SOUL_PATH, "utf-8");
         }
+      } catch {
+        return { handled: false };
+      }
+      if (!parserSoul) return { handled: false };
+
+      try {
+        const res = await callGroqGuarded({
+          model: "openai/gpt-oss-20b",
+          apiKey,
+          body: {
+            temperature: 0,
+            include_reasoning: false,
+            reasoning_effort: "low",
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: parserSoul },
+              { role: "user", content: effectiveText },
+            ],
+          },
+          signal,
+        });
+
+        if (!res.ok) return { handled: false };
+        const rawJson = res.data?.choices?.[0]?.message?.content;
+        if (!rawJson) return { handled: false };
+
+        parsed = JSON.parse(rawJson) as ParsedMealLog;
+        usedGroqParser = true;
+        groqParserCache.set(normCacheKey, {
+          parsed,
+          expiresAt: Date.now() + GROQ_PARSER_CACHE_TTL_MS,
+        });
+      } catch {
+        return { handled: false };
       }
     }
+  }
 
-    const includeBk = /\b(burger\s*king|bk|whopper|makhani burst|paneer royale|crispy chicken|fiery chicken)\b/i.test(
-      userText
-    );
-    const { markdown, unmatched, items } = await calculateMeals(parsed, userId, { includeBk });
+  if (!parsed) return { handled: false };
+  if (parsed.needsClarification && parsed.clarificationQuestion) {
+    return { handled: true, reply: parsed.clarificationQuestion };
+  }
 
-    if (unmatched.length > 0) {
-      return { handled: true, reply: markdown };
-    }
+  parsed = normalizeParsedMealLog(parsed, effectiveText);
 
-    if (items.length > 0) {
-      return { handled: true, reply: markdown, computedItems: items };
-    }
-
-    return { handled: false };
-  } catch {
+  const totalParsedItems = Array.isArray(parsed.meals)
+    ? parsed.meals.reduce((acc, m) => acc + (Array.isArray(m.items) ? m.items.length : 0), 0)
+    : 0;
+  if (parsed.isNonMeal || !Array.isArray(parsed.meals) || totalParsedItems === 0) {
     return { handled: false };
   }
+
+  // Ambiguity check: e.g. "40gm eggs" -> ask instead of guessing
+  for (const grp of parsed.meals) {
+    for (const it of grp.items || []) {
+      if (/\begg\b/i.test(it.name) && it.unit === "g" && it.qty > 0 && it.qty <= 60) {
+        return {
+          handled: true,
+          reply: `"${it.qty}${it.unit} ${it.name}" is ambiguous — did you mean ${it.qty} g of egg or 1 whole egg?`,
+        };
+      }
+    }
+  }
+
+  onStatus?.("Finding food items...");
+
+  const { markdown, unmatched, items } = await calculateMeals(parsed, userId, {
+    enableAutoSearch: true,
+    onFoundAny: () => onStatus?.("Food items found, calculating macros..."),
+    onAutoSearchStart: () => onStatus?.("Using auto search for missing items..."),
+    onAutoSearchDone: () => onStatus?.("Food items found, calculating macros..."),
+    signal,
+  });
+
+  if (items.length > 0 || unmatched.length > 0) {
+    return {
+      handled: true,
+      reply: markdown,
+      computedItems: items.length > 0 && unmatched.length === 0 ? items : undefined,
+      modelUsed: usedGroqParser ? "openai/gpt-oss-20b+ts" : "ts-deterministic",
+    };
+  }
+
+  return { handled: false };
 }
 
 function getCallSignal(globalSignal: AbortSignal): AbortSignal {
@@ -288,11 +446,12 @@ export async function runLLMPipeline(params: {
   level: unknown;
   customConfig?: CustomBotConfig;
   userId?: string | null;
+  onStatus?: (text: string) => void;
 }): Promise<{ status: number; body: Record<string, unknown> }> {
   const apiStartTime = performance.now();
   const globalSignal = AbortSignal.timeout(50_000);
-  const { botId, messages, level, customConfig, userId } = params;
-  const owner = isOwnerUser(userId);
+  const { botId, messages, level, customConfig, userId, onStatus } = params;
+  const owner = false; // Owner uses the exact same lookup engine as everyone else
   const builtInBot = BOTS.find((b) => b.id === botId);
   if ((!builtInBot && !customConfig) || !Array.isArray(messages) || messages.length === 0) {
     return { status: 400, body: { error: "bad request" } };
@@ -356,11 +515,17 @@ export async function runLLMPipeline(params: {
     }
   }
 
-  // Stage 0.5: Hybrid Fast-Path for Macro-Chief (gpt-oss-20b JSON parser + TypeScript deterministic math)
+  // Stage 0.5: Hybrid Fast-Path for Macro-Chief (Code parser -> Groq parser fallback -> foodLookup)
   if (bot.id === "madrix-macros") {
     if (globalSignal.aborted) return deadlineExceeded();
     const lastUserText = [...(messages as Msg[])].reverse().find((m) => m.role === "user")?.text ?? "";
-    const hybrid = await tryHybridMacrosPipeline(lastUserText, getCallSignal(globalSignal), userId);
+    const hybrid = await tryHybridMacrosPipeline(
+      lastUserText,
+      messages as Msg[],
+      getCallSignal(globalSignal),
+      userId,
+      onStatus
+    );
     if (hybrid.handled && hybrid.reply) {
       const elapsed = Math.round(performance.now() - apiStartTime);
       const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
@@ -370,7 +535,7 @@ export async function runLLMPipeline(params: {
           reply: hybrid.reply,
           computedItems: hybrid.computedItems,
           responseTime,
-          modelUsed: "openai/gpt-oss-20b+ts",
+          modelUsed: hybrid.modelUsed || "ts-deterministic",
           fallbackEvents: [],
         },
       };
@@ -401,48 +566,10 @@ export async function runLLMPipeline(params: {
       };
     }
 
-    if (isRateLimitError(groqRes)) {
-      console.error(
-        `[Pipeline] Groq rate-limited provider=groq model=${groqModelName} status=${groqRes.status ?? 429} body=${(groqRes.reply || "").slice(0, 200)}`
-      );
-      fallbackEvents.push({
-        stage: "Groq (Primary)",
-        model: groqModelName,
-        error: groqRes.reply || "Rate limit (429)",
-        nextAction: `Switching to Gemini Secondary (${creds.model})...`,
-      });
-    } else {
-      fallbackEvents.push({
-        stage: "Groq (Primary)",
-        model: groqModelName,
-        error: !groqRes.ok ? groqRes.reply : "Empty response",
-        nextAction: "Retrying Groq...",
-      });
-
-      if (!globalSignal.aborted) {
-        await new Promise((r) => setTimeout(r, 400));
-        if (!globalSignal.aborted) {
-          groqRes = await safeGroq(groqHandler, messages as Msg[], getCallSignal(globalSignal));
-          if (groqRes.ok && groqRes.reply?.trim()) {
-            return {
-              status: 200,
-              body: {
-                reply: groqRes.reply,
-                responseTime: groqRes.responseTime,
-                modelUsed: groqRes.modelUsed || groqModelName,
-                fallbackEvents,
-              },
-            };
-          }
-          fallbackEvents.push({
-            stage: "Groq (Retry)",
-            model: groqModelName,
-            error: !groqRes.ok ? groqRes.reply : "Empty response on retry",
-            nextAction: `Switching to Gemini Secondary (${creds.model})...`,
-          });
-        }
-      }
-    }
+    // On any Groq error or 429, log server-side only and fall back to Gemini immediately (no 2nd Groq retry)
+    console.warn(
+      `[Pipeline] Groq fallback to Gemini (${creds.model}): model=${groqModelName} status=${groqRes.status ?? 500} reason=${(groqRes.reply || "Empty response").slice(0, 160)}`
+    );
   }
 
   if (globalSignal.aborted) return deadlineExceeded();

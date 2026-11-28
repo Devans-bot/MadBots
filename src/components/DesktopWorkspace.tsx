@@ -7,6 +7,14 @@ import { ChatMarkdown } from "@/components/ChatMarkdown";
 import { useVoiceChat } from "@/lib/useVoiceChat";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { UserProfileSettingsCard } from "@/components/UserProfileSettingsCard";
+import {
+  OutletMenuSuggestionBox,
+  OutletSuggestionBox,
+  useOutletMenuSuggestions,
+  useOutletSuggestions,
+} from "@/components/OutletSuggestionBox";
+import { SkillBadge } from "@/components/SkillBadge";
+import { ChatSkeletonList } from "@/components/ChatSkeletonList";
 
 type Msg = {
   role: "user" | "model";
@@ -112,6 +120,11 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   const [msgsByAgent, setMsgsByAgent] = useState<Record<string, Msg[]>>({});
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statusText, setStatusText] = useState<string | null>(null);
+  const [outletSelectedIdx, setOutletSelectedIdx] = useState(0);
+  const [outletDismissed, setOutletDismissed] = useState(false);
+  const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [openMenuIdx, setOpenMenuIdx] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -151,15 +164,34 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   useEffect(() => {
     if (!selectedAgentId) return;
     if (msgsByAgent[selectedAgentId]) return;
+    let starred: Msg[] = [];
     try {
       const saved = JSON.parse(localStorage.getItem(`madbots:chat:${selectedAgentId}`) || "[]");
       if (Array.isArray(saved)) {
-        setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: saved }));
+        starred = saved.filter((m: Msg) => m.starred);
       }
-    } catch {
-      setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: [] }));
-    }
-  }, [selectedAgentId, msgsByAgent]);
+    } catch {}
+    setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: starred }));
+    setLoadingHistory(true);
+
+    fetch(`/api/chat/history?botId=${encodeURIComponent(selectedAgentId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        const serverMsgs: Msg[] = Array.isArray(d?.messages) ? d.messages : [];
+        if (serverMsgs.length === 0 && starred.length === 0) return;
+        const merged = [...starred];
+        for (const sm of serverMsgs) {
+          const exists = merged.some(
+            (m) => m.role === sm.role && m.text === sm.text && Math.abs((m.t || 0) - (sm.t || 0)) < 5000
+          );
+          if (!exists) merged.push(sm);
+        }
+        merged.sort((a, b) => (a.t || 0) - (b.t || 0));
+        setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: merged }));
+      })
+      .catch(() => {})
+      .finally(() => setLoadingHistory(false));
+  }, [selectedAgentId]);
 
   // Auto-scroll chat viewport when messages change
   useEffect(() => {
@@ -223,11 +255,14 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
   const sendMessage = async (overrideText?: string, baseMessages?: Msg[], forceVoice = false) => {
     if (!activeAgent) return;
-    const q = (overrideText ?? text).trim();
+    const rawCombined =
+      overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
+    const q = rawCombined.trim();
     if (!q || busy) return;
     const wasVoice = forceVoice || (!overrideText && usedVoiceRef.current);
     usedVoiceRef.current = false;
     setText("");
+    if (!overrideText) setSelectedSkill(null);
 
     const current = baseMessages ?? (msgsByAgent[activeAgent.id] ?? []);
     const next: Msg[] = [...current, { role: "user", text: q, t: Date.now() }];
@@ -244,24 +279,62 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
       const messagesToSend =
         activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-4) : [{ role: "user", text: q }];
 
+      setStatusText(activeAgent.id === "madrix-macros" ? "Finding food items..." : null);
       const r = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/x-ndjson",
+        },
         body: JSON.stringify({
           botId: activeAgent.id,
           level: s.levels[activeAgent.id],
           messages: messagesToSend,
           customConfig: activeAgent.customConfig,
+          stream: true,
         }),
       });
 
-      const raw = await r.text();
       let d: any = null;
-      try {
-        d = JSON.parse(raw);
-      } catch {
-        // Non-JSON error response
+      const contentType = r.headers.get("content-type") || "";
+      if (contentType.includes("application/x-ndjson") && r.body) {
+        const reader = r.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const ev = JSON.parse(trimmed);
+              if (ev.type === "status" && typeof ev.text === "string") {
+                setStatusText(ev.text);
+              } else if (ev.type === "final") {
+                d = ev;
+              }
+            } catch {}
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const ev = JSON.parse(buffer.trim());
+            if (ev.type === "final") d = ev;
+          } catch {}
+        }
+      } else {
+        const raw = await r.text();
+        try {
+          d = JSON.parse(raw);
+        } catch {
+          // Non-JSON error response
+        }
       }
+      setStatusText(null);
 
       if (!d) {
         isError = true;
@@ -770,6 +843,26 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={async () => {
+                          await fetch(`/api/chat/history?botId=${encodeURIComponent(activeAgent.id)}`, {
+                            method: "DELETE",
+                          });
+                          setMsgsByAgent((prev) => ({
+                            ...prev,
+                            [activeAgent.id]: (prev[activeAgent.id] || []).filter((m) => m.starred),
+                          }));
+                          showToast("Cleared 24h chat history.");
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer ${isDarkMode
+                          ? "bg-[#2a3040] text-zinc-300 hover:text-red-400"
+                          : "bg-[#f3f4f3] hover:bg-[#eeeeed] text-[#424656] hover:text-red-600"
+                          }`}
+                        title="Clear this chat"
+                      >
+                        Clear this chat
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setActiveView("settings")}
                         className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${isDarkMode
                           ? "bg-[#2a3040] text-zinc-200 hover:bg-[#353d52]"
@@ -784,7 +877,14 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
                   {/* Chat Stream Messages Area */}
                   <div ref={viewportRef} className="flex-1 overflow-y-auto p-6 space-y-5 max-w-4xl w-full mx-auto pb-48">
-                    {activeMessages.length === 0 ? (
+                    {loadingHistory && activeMessages.length === 0 ? (
+                      <ChatSkeletonList
+                        botId={activeAgent.id}
+                        botAvatar={activeAgent.avatar}
+                        botInitial={activeAgent.initial}
+                        botColor={activeAgent.color}
+                      />
+                    ) : activeMessages.length === 0 ? (
                       <div className="py-12 text-center">
                         <p className="text-[14px] text-[#5a5959]">
                           Start chatting with <strong className={isDarkMode ? "text-white" : "text-[#1a1c1c]"}>{activeAgent.name}</strong>
@@ -940,7 +1040,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                     {busy && (
                       <div className="flex items-center gap-2 text-[13px] text-[#5a5959] pl-10">
                         <span className="w-2 h-2 rounded-full bg-[#0066ff] animate-pulse" />
-                        <span>{activeAgent.name} is thinking...</span>
+                        <span>{statusText || `${activeAgent.name} is thinking...`}</span>
                       </div>
                     )}
                   </div>
@@ -995,8 +1095,49 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       </div>
                     )}
 
+                    {/* /outlet Brand & Menu Suggestion Boxes */}
+                    {activeAgent.id === "madrix-macros" && (() => {
+                      const effOutletText = selectedSkill === "/outlet" ? `/outlet ${text}` : text;
+                      const sug = useOutletSuggestions(effOutletText, outletDismissed);
+                      const menuSug = useOutletMenuSuggestions(effOutletText, outletDismissed);
+                      if (sug.open) {
+                        return (
+                          <OutletSuggestionBox
+                            options={sug.options}
+                            selectedIndex={Math.min(outletSelectedIdx, sug.options.length - 1)}
+                            onSelect={(outlet) => {
+                              setSelectedSkill("/outlet");
+                              setText(`${outlet.label} `);
+                              setOutletDismissed(false);
+                              setOutletSelectedIdx(0);
+                              textareaRef.current?.focus();
+                            }}
+                            onDismiss={() => setOutletDismissed(true)}
+                          />
+                        );
+                      }
+                      if (menuSug.open && menuSug.outlet) {
+                        return (
+                          <OutletMenuSuggestionBox
+                            outletLabel={menuSug.outlet.label}
+                            items={menuSug.items}
+                            selectedIndex={Math.min(outletSelectedIdx, menuSug.items.length - 1)}
+                            onSelect={(item) => {
+                              setSelectedSkill("/outlet");
+                              setText(`${menuSug.outlet!.label} ${menuSug.qtyPrefix}${item.name} `);
+                              setOutletDismissed(true);
+                              setOutletSelectedIdx(0);
+                              textareaRef.current?.focus();
+                            }}
+                            onDismiss={() => setOutletDismissed(true)}
+                          />
+                        );
+                      }
+                      return null;
+                    })()}
+
                     {/* Slash Command Hints when typing "/" */}
-                    {activeAgent.id === "madrix-macros" && text.startsWith("/") && !text.includes(" ") && (
+                    {activeAgent.id === "madrix-macros" && !selectedSkill && text.startsWith("/") && !text.includes(" ") && !/^\/outlet\b/i.test(text) && (
                       <div
                         className={`mb-2 rounded-2xl border shadow-lg p-1.5 space-y-0.5 ${
                           isDarkMode
@@ -1005,10 +1146,12 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                         }`}
                       >
                         {[
-                          { cmd: "/Add ", label: "/Add", hint: "Add a food or meal to your table" },
-                          { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck last calculation (4 passes)" },
-                          { cmd: "/Update ", label: "/Update", hint: "Update an existing food or brand item" },
-                          { cmd: "/Search ", label: "/Search", hint: "Search web for nutrition per 100g" },
+                          { cmd: "/log", label: "/log", hint: "Log a meal so /verify-macros can verify it" },
+                          { cmd: "/outlet", label: "/outlet", hint: "Search a restaurant outlet first (KFC, BK...)" },
+                          { cmd: "/Add", label: "/Add", hint: "Add a food or meal to your table" },
+                          { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 passes)" },
+                          { cmd: "/Update", label: "/Update", hint: "Update an existing food or brand item" },
+                          { cmd: "/Search", label: "/Search", hint: "Search web for nutrition per 100g" },
                         ]
                           .filter((s) => s.label.toLowerCase().startsWith(text.trim().toLowerCase()))
                           .map((s) => (
@@ -1016,7 +1159,15 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               key={s.label}
                               type="button"
                               onClick={() => {
-                                setText(s.cmd);
+                                if (s.cmd === "/verify-macros") {
+                                  setText("");
+                                  sendMessage("/verify-macros");
+                                } else {
+                                  setSelectedSkill(s.cmd);
+                                  setText("");
+                                  setOutletDismissed(false);
+                                  setOutletSelectedIdx(0);
+                                }
                                 textareaRef.current?.focus();
                               }}
                               className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-left cursor-pointer transition-colors"
@@ -1032,12 +1183,84 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       className={`relative backdrop-blur-xl p-2 rounded-2xl shadow-[0_10px_35px_rgba(0,0,0,0.08),0_1px_3px_rgba(0,0,0,0.05)] ring-1 flex items-end gap-2 ${isDarkMode ? "bg-[#1c1f24]/95 ring-[#2a3040]" : "bg-white/95 ring-[#e2e2e2]/60"
                         }`}
                     >
+                      {selectedSkill && (
+                        <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                      )}
                       <textarea
                         ref={textareaRef}
                         rows={1}
                         value={text}
-                        onChange={(e) => setText(e.target.value)}
+                        onChange={(e) => {
+                          setText(e.target.value);
+                          setOutletDismissed(false);
+                          setOutletSelectedIdx(0);
+                        }}
                         onKeyDown={(e) => {
+                          if (e.key === "Backspace" && !text && selectedSkill) {
+                            e.preventDefault();
+                            setSelectedSkill(null);
+                            return;
+                          }
+                          if (activeAgent.id === "madrix-macros") {
+                            const effOutletText = selectedSkill === "/outlet" ? `/outlet ${text}` : text;
+                            const sug = useOutletSuggestions(effOutletText, outletDismissed);
+                            const menuSug = useOutletMenuSuggestions(effOutletText, outletDismissed);
+                            if (sug.open) {
+                              if (e.key === "ArrowDown") {
+                                e.preventDefault();
+                                setOutletSelectedIdx((prev) => (prev + 1) % sug.options.length);
+                                return;
+                              }
+                              if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                setOutletSelectedIdx((prev) => (prev - 1 + sug.options.length) % sug.options.length);
+                                return;
+                              }
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setOutletDismissed(true);
+                                return;
+                              }
+                              if (e.key === "Enter" && !e.shiftKey) {
+                                e.preventDefault();
+                                const chosen = sug.options[Math.min(outletSelectedIdx, sug.options.length - 1)];
+                                if (chosen) {
+                                  setSelectedSkill("/outlet");
+                                  setText(`${chosen.label} `);
+                                  setOutletSelectedIdx(0);
+                                }
+                                return;
+                              }
+                            }
+                            if (menuSug.open && menuSug.outlet) {
+                              if (e.key === "ArrowDown") {
+                                e.preventDefault();
+                                setOutletSelectedIdx((prev) => (prev + 1) % menuSug.items.length);
+                                return;
+                              }
+                              if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                setOutletSelectedIdx((prev) => (prev - 1 + menuSug.items.length) % menuSug.items.length);
+                                return;
+                              }
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                setOutletDismissed(true);
+                                return;
+                              }
+                              if (e.key === "Enter" && !e.shiftKey) {
+                                e.preventDefault();
+                                const chosenItem = menuSug.items[Math.min(outletSelectedIdx, menuSug.items.length - 1)];
+                                if (chosenItem) {
+                                  setSelectedSkill("/outlet");
+                                  setText(`${menuSug.outlet.label} ${menuSug.qtyPrefix}${chosenItem.name} `);
+                                  setOutletDismissed(true);
+                                  setOutletSelectedIdx(0);
+                                }
+                                return;
+                              }
+                            }
+                          }
                           if (e.key === "Enter" && !e.shiftKey) {
                             e.preventDefault();
                             sendMessage();
@@ -1140,7 +1363,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       </span>
                     </div>
                     <p className="text-[18px] leading-7 text-[#5a5959] max-w-xl">
-                      Manage global app preferences and individual AI thinking depth.
+                      Manage global app preferences and individual AI thinking depth. Chats are kept for 24 hours, then deleted automatically.
                     </p>
                   </div>
 

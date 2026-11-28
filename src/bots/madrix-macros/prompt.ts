@@ -15,22 +15,9 @@ function loadFileSafe(fileName: string): string {
   return "";
 }
 
-const BK_TRIGGER = /\b(burger|whopper|bk|fries|shake|nuggets|makhani burst|paneer royale|crispy chicken|fiery chicken|saucy fries|fast food)\b/i;
-
-export function getMacrosPrompt(contextText?: string): string {
+export function getMacrosPrompt(_contextText?: string): string {
   const soul = loadFileSafe("soul.md");
-  const personalDb = loadFileSafe("personal_food_macros.txt");
-  const shouldIncludeBk = Boolean(contextText && BK_TRIGGER.test(contextText));
-  const bkDb = shouldIncludeBk ? loadFileSafe("burger_king_selected_macros.txt") : "";
-
-  let full = soul;
-  if (personalDb) {
-    full += `\n\n---\n\n## REFERENCE DATABASE: personal_food_macros.txt\n\`\`\`\n${personalDb}\n\`\`\``;
-  }
-  if (bkDb) {
-    full += `\n\n---\n\n## REFERENCE DATABASE: burger_king_selected_macros.txt\n\`\`\`\n${bkDb}\n\`\`\``;
-  }
-  return full;
+  return soul;
 }
 
 /**

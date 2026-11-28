@@ -2,9 +2,19 @@
 
 interface ChatSkeletonListProps {
   botId?: string;
+  botAvatar?: string | null;
+  botInitial?: string;
+  botColor?: string;
+  userAvatar?: string | null;
 }
 
-export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
+export function ChatSkeletonList({
+  botId,
+  botAvatar,
+  botInitial,
+  botColor,
+  userAvatar,
+}: ChatSkeletonListProps) {
   const isMacro = botId === "madrix-macros";
   const isBhima = botId === "bhima-coach";
 
@@ -26,6 +36,35 @@ export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
     ? "bg-orange-100 dark:bg-orange-400/15"
     : "bg-[#d9e8ff] dark:bg-blue-400/15";
 
+  const renderUserDp = () =>
+    userAvatar ? (
+      <img
+        src={userAvatar}
+        alt="You"
+        className="w-9 h-9 rounded-full object-cover shrink-0 opacity-85 ring-1 ring-zinc-300 dark:ring-zinc-600"
+      />
+    ) : (
+      <div className="w-9 h-9 rounded-full bg-zinc-300/90 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 flex items-center justify-center shrink-0">
+        <span className="material-symbols-outlined text-[19px]">person</span>
+      </div>
+    );
+
+  const renderBotDp = () =>
+    botAvatar ? (
+      <img
+        src={botAvatar}
+        alt="Bot"
+        className="w-9 h-9 rounded-full object-cover shrink-0 opacity-85 ring-1 ring-zinc-300 dark:ring-zinc-600"
+      />
+    ) : (
+      <div
+        className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-white text-sm shrink-0 opacity-85"
+        style={{ background: botColor || (isMacro ? "#10b981" : isBhima ? "#f97316" : "#0066ff") }}
+      >
+        {botInitial || <span className="material-symbols-outlined text-[18px]">smart_toy</span>}
+      </div>
+    );
+
   return (
     <div
       data-testid="chat-skeleton-list"
@@ -38,9 +77,9 @@ export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
         <div className="h-4 w-20 rounded-full bg-zinc-200/80 dark:bg-zinc-800" />
       </div>
 
-      {/* User message skeleton (light grey) */}
+      {/* User message skeleton */}
       <div className="w-full rounded-r-lg rounded-l-[3px] p-1.5 bg-[#f2f3f5]/85 dark:bg-zinc-500/15 border-l-[3px] border-l-zinc-400 dark:border-l-zinc-500 backdrop-blur-md flex items-start gap-3">
-        <div className="w-9 h-9 rounded-full bg-zinc-300/80 dark:bg-zinc-700 shrink-0" />
+        {renderUserDp()}
         <div className="flex-1 space-y-2 pt-0.5">
           <div className="flex items-center gap-2">
             <div className="h-3.5 w-12 rounded bg-zinc-300/90 dark:bg-zinc-700" />
@@ -51,9 +90,9 @@ export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
         </div>
       </div>
 
-      {/* Bot message skeleton (matches bot color) */}
+      {/* Bot message skeleton */}
       <div className={`w-full rounded-r-lg rounded-l-[3px] p-1.5 flex items-start gap-3 ${botCardBg}`}>
-        <div className={`w-9 h-9 rounded-full shrink-0 ${botBarStrong}`} />
+        {renderBotDp()}
         <div className="flex-1 space-y-2.5 pt-0.5">
           <div className="flex items-center gap-2">
             <div className={`h-3.5 w-24 rounded ${botBarStrong}`} />
@@ -68,9 +107,9 @@ export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
         </div>
       </div>
 
-      {/* User follow-up skeleton (light grey) */}
+      {/* User follow-up skeleton */}
       <div className="w-full rounded-r-lg rounded-l-[3px] p-1.5 bg-[#f2f3f5]/85 dark:bg-zinc-500/15 border-l-[3px] border-l-zinc-400 dark:border-l-zinc-500 backdrop-blur-md flex items-start gap-3">
-        <div className="w-9 h-9 rounded-full bg-zinc-300/80 dark:bg-zinc-700 shrink-0" />
+        {renderUserDp()}
         <div className="flex-1 space-y-2 pt-0.5">
           <div className="flex items-center gap-2">
             <div className="h-3.5 w-12 rounded bg-zinc-300/90 dark:bg-zinc-700" />
@@ -80,9 +119,9 @@ export function ChatSkeletonList({ botId }: ChatSkeletonListProps) {
         </div>
       </div>
 
-      {/* Bot reply skeleton (matches bot color) */}
+      {/* Bot reply skeleton */}
       <div className={`w-full rounded-r-lg rounded-l-[3px] p-1.5 flex items-start gap-3 ${botCardBg}`}>
-        <div className={`w-9 h-9 rounded-full shrink-0 ${botBarStrong}`} />
+        {renderBotDp()}
         <div className="flex-1 space-y-2 pt-0.5">
           <div className="flex items-center gap-2">
             <div className={`h-3.5 w-20 rounded ${botBarStrong}`} />

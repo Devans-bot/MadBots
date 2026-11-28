@@ -193,6 +193,9 @@ export function SettingsDrawer({ onClose, installedBotIds }: SettingsDrawerProps
 
             {/* User Profile, Login Details, Synced Apps & DP Selector */}
             <UserProfileSettingsCard />
+            <p className="px-1 text-[11.5px] text-[var(--ui-muted)]">
+              Chats are kept for 24 hours, then deleted automatically.
+            </p>
 
             {/* Thinking Level for Installed Bots Only */}
             {installedBots.length === 0 ? (
