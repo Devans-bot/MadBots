@@ -646,12 +646,55 @@ export async function calculateMeals(
 
   const isOutletLookup = Boolean(options?.preferredOutlet);
   const greetings = [
-    "Locked in, bro — here's your macro breakdown:",
-    "Got you, bro — tallied up your numbers:",
-    "Clean log, bro — here's how your macros stack up:",
-    "All weighed up, bro — here's your breakdown:",
+    "Locked in, bro — here's your macro breakdown 😎",
+    "Got you, bro — tallied up your numbers 😄",
+    "Clean log, bro — here's how your macros stack up 😊",
+    "All weighed up, bro — here's your breakdown 😁",
   ];
   const greeting = greetings[(items.length + Math.round(totalKcal)) % greetings.length];
+
+  let goalLine: string | null = null;
+  if (!isOutletLookup && userId) {
+    try {
+      const supabase = await createSupabaseServerClient();
+      if (supabase) {
+        const { data: goalRow } = await supabase
+          .from("meal_plans")
+          .select("target_kcal, total_kcal")
+          .eq("user_id", userId)
+          .eq("name", "Daily Macros Goal")
+          .eq("is_active", true)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (goalRow?.target_kcal != null && goalRow?.total_kcal != null) {
+          const kcalGoal = Number(goalRow.target_kcal);
+          const proteinGoal = Number(goalRow.total_kcal);
+          const calDiff = Math.round(kcalGoal - totalKcal);
+          const protDiff = Math.round((proteinGoal - totalProtein) * 10) / 10;
+
+          if (calDiff >= 0 && protDiff >= 0) {
+            goalLine = `${calDiff.toLocaleString("en-US")} cal, ${protDiff}g protein left to complete your goal 😄`;
+          } else if (calDiff < 0 && protDiff < 0) {
+            goalLine = `You are over by ${Math.abs(calDiff).toLocaleString("en-US")} cal and ${Math.abs(protDiff)}g protein 😅`;
+          } else {
+            const calPart =
+              calDiff >= 0
+                ? `${calDiff.toLocaleString("en-US")} cal left`
+                : `over by ${Math.abs(calDiff).toLocaleString("en-US")} cal`;
+            const protPart =
+              protDiff >= 0
+                ? `${protDiff}g protein left`
+                : `over by ${Math.abs(protDiff)}g protein`;
+            goalLine = `${calPart}, ${protPart} (goal: ${kcalGoal.toLocaleString("en-US")} cal, ${proteinGoal}g protein) 😊`;
+          }
+        }
+      }
+    } catch {
+      // ignore goal lookup error
+    }
+  }
 
   const lines: string[] = [];
   if (isOutletLookup) {
@@ -668,11 +711,13 @@ export async function calculateMeals(
     if (notFoundItems.length > 0) {
       lines.push(
         `**Partial total (excludes missing items):** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
+        ...(goalLine ? [goalLine] : []),
         ""
       );
     } else {
       lines.push(
         `**Total Macros:** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
+        ...(goalLine ? [goalLine] : []),
         ""
       );
     }

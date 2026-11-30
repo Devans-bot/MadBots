@@ -60,6 +60,14 @@ export function MacroChiefV2Controls({ onSendMessage }: MacroChiefV2ControlsProp
   >([]);
   const [pasteMessage, setPasteMessage] = useState<string | null>(null);
 
+  // Daily macro goal modal
+  const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [kcalGoalInput, setKcalGoalInput] = useState("2600");
+  const [proteinGoalInput, setProteinGoalInput] = useState("160");
+  const [savedGoal, setSavedGoal] = useState<{ kcalGoal: number; proteinGoal: number } | null>(null);
+  const [savingGoal, setSavingGoal] = useState(false);
+  const [goalError, setGoalError] = useState<string | null>(null);
+
   // To-do tracker sheet
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [trackerData, setTrackerData] = useState<{
@@ -70,7 +78,18 @@ export function MacroChiefV2Controls({ onSendMessage }: MacroChiefV2ControlsProp
 
   const refreshProfile = async () => {
     try {
-      const res = await fetch("/api/macros/profile");
+      const [res, goalRes] = await Promise.all([
+        fetch("/api/macros/profile"),
+        fetch("/api/macros/goal"),
+      ]);
+      if (goalRes.ok) {
+        const g = await goalRes.json();
+        if (g?.kcalGoal != null && g?.proteinGoal != null) {
+          setSavedGoal({ kcalGoal: g.kcalGoal, proteinGoal: g.proteinGoal });
+          setKcalGoalInput(String(g.kcalGoal));
+          setProteinGoalInput(String(g.proteinGoal));
+        }
+      }
       if (!res.ok) return;
       const d = await res.json();
       setProfile(d.profile);
@@ -270,6 +289,33 @@ export function MacroChiefV2Controls({ onSendMessage }: MacroChiefV2ControlsProp
     });
   };
 
+  const saveMacroGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGoalError(null);
+    setSavingGoal(true);
+    try {
+      const res = await fetch("/api/macros/goal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kcalGoal: Number(kcalGoalInput),
+          proteinGoal: Number(proteinGoalInput),
+        }),
+      });
+      const d = await res.json().catch(() => null);
+      if (!res.ok) {
+        setGoalError(d?.error || "Could not save goal.");
+        return;
+      }
+      setSavedGoal({ kcalGoal: d.kcalGoal, proteinGoal: d.proteinGoal });
+      setGoalModalOpen(false);
+    } catch {
+      setGoalError("Network error while saving goal.");
+    } finally {
+      setSavingGoal(false);
+    }
+  };
+
   if (!loaded) return null;
 
   return (
@@ -278,11 +324,18 @@ export function MacroChiefV2Controls({ onSendMessage }: MacroChiefV2ControlsProp
       <div className="shrink-0 px-3 py-1.5 flex items-center justify-between gap-2 border-b border-[var(--ui-border)] bg-[var(--ui-card)]/60 backdrop-blur-xs">
         <button
           type="button"
-          onClick={openTracker}
+          onClick={() => {
+            setGoalError(null);
+            setGoalModalOpen(true);
+          }}
           className="text-[11.5px] font-semibold text-[#0066ff] hover:underline flex items-center gap-1 cursor-pointer"
         >
-          <span className="material-symbols-outlined text-[14px]">checklist</span>
-          <span>Track your diet plan</span>
+          <span className="material-symbols-outlined text-[14px]">track_changes</span>
+          <span>
+            {savedGoal
+              ? `Track your macros (${savedGoal.kcalGoal.toLocaleString("en-US")} cal · ${savedGoal.proteinGoal}g)`
+              : "Track your macros"}
+          </span>
         </button>
 
         <button
@@ -716,6 +769,68 @@ export function MacroChiefV2Controls({ onSendMessage }: MacroChiefV2ControlsProp
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Daily Macro Goal Modal */}
+      {goalModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-3 sm:p-5">
+          <div className="w-full max-w-sm rounded-[24px] bg-[var(--ui-card)] border border-[var(--ui-border)] shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15.5px] font-bold text-[var(--ui-text)] font-headline">
+                Track your macros
+              </h3>
+              <button
+                type="button"
+                onClick={() => setGoalModalOpen(false)}
+                className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--ui-muted)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <p className="text-[12px] text-[var(--ui-muted)]">
+              Set your daily calorie &amp; protein goal. Macro-Chief will show how much is left (or over) after each food log.
+            </p>
+            <form onSubmit={saveMacroGoal} className="space-y-3">
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--ui-muted)] mb-1">
+                  Daily Calories Goal (kcal)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={kcalGoalInput}
+                  onChange={(e) => setKcalGoalInput(e.target.value)}
+                  placeholder="2600"
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[14px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-[#0066ff]/40"
+                />
+              </div>
+              <div>
+                <label className="block text-[11.5px] font-semibold text-[var(--ui-muted)] mb-1">
+                  Daily Protein Goal (g)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.1"
+                  required
+                  value={proteinGoalInput}
+                  onChange={(e) => setProteinGoalInput(e.target.value)}
+                  placeholder="160"
+                  className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[14px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-[#0066ff]/40"
+                />
+              </div>
+              {goalError && <p className="text-[12px] text-red-500">{goalError}</p>}
+              <button
+                type="submit"
+                disabled={savingGoal}
+                className="w-full py-2.5 rounded-xl bg-[#0066ff] hover:bg-[#0052cc] text-white text-[13px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingGoal ? "Saving..." : "Save Daily Goal"}
+              </button>
+            </form>
           </div>
         </div>
       )}
