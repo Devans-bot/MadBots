@@ -1232,8 +1232,8 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       onClick={() => textareaRef.current?.focus()}
                       className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border border-white/15 shadow-[0_10px_35px_rgba(0,0,0,0.35)] flex flex-col gap-1 transition-all duration-300 ease-out ${
                         inputFocused || text.trim().length > 0 || Boolean(selectedSkill) || verifyActive
-                          ? "w-[88%]"
-                          : "w-[70%]"
+                          ? "w-[90%]"
+                          : "w-[80%]"
                       }`}
                       style={{ fontFamily: "var(--font-poppins)" }}
                     >

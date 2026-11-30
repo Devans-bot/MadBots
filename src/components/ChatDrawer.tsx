@@ -1145,7 +1145,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
               <div
                 onClick={() => textareaRef.current?.focus()}
                 className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border transition-all duration-300 ease-out flex flex-col gap-1 ${
-                  inputFocused || isTypingActive || verifyActive ? "w-[88%]" : "w-[70%]"
+                  inputFocused || isTypingActive || verifyActive ? "w-[90%]" : "w-[80%]"
                 }`}
                 style={{
                   fontFamily: "var(--font-poppins)",
