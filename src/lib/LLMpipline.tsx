@@ -271,11 +271,20 @@ async function tryHybridMacrosPipeline(
   let usedGroqParser = false;
 
   if (!parsed) {
-    // Skip Groq parser for obvious non-meal greetings, questions, or commands
+    // Skip Groq meal parser for non-meal greetings, questions, commands, or follow-up edit instructions
+    const hasPriorModelReply = messages.some((m) => m.role === "model");
+    const isFollowUpEdit =
+      hasPriorModelReply &&
+      (/^(update|increase|decrease|reduce|remove|delete|replace|set|edit|change|make it|actually|instead|i meant|i mean)\b/i.test(
+        effectiveText.trim()
+      ) ||
+        /\b(in total|for the day|instead of|only)\b/i.test(effectiveText.trim()));
+
     if (
       !effectiveText.trim() ||
       effectiveText.trim().startsWith("/") ||
       effectiveText.includes("?") ||
+      isFollowUpEdit ||
       /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where)\b/i.test(effectiveText.trim())
     ) {
       return { handled: false };

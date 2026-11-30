@@ -110,13 +110,14 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
   const text = String(rawText || "").trim();
   if (!text) return null;
 
-  // Skip sentences, questions, and commands
+  // Skip sentences, questions, follow-up edit instructions, and commands
   if (
     text.startsWith("/") ||
     text.includes("?") ||
-    /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where|can you|please|explain|describe|show|list|make it|change)\b/i.test(
+    /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where|can you|please|explain|describe|show|list|make it|change|update|increase|decrease|reduce|remove|delete|replace|set|edit|actually|instead|i meant|i mean)\b/i.test(
       text
-    )
+    ) ||
+    /\b(in total|for the day|instead of|from \d+)\b/i.test(text)
   ) {
     return null;
   }
