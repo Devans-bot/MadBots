@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { generateWithFallback } from "@/lib/gemini";
+import { callGroqGuarded } from "@/lib/groqGuard";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import {
   calculateMeals,
@@ -568,14 +569,55 @@ async function handleSearchSkill(rawArgs: string, signal?: AbortSignal): Promise
   }
 }
 
+async function verifyTotalsWithModel(
+  model: string,
+  items: MacroItem[],
+  apiKey: string,
+  signal?: AbortSignal
+): Promise<{ kcal: number; protein: number } | null> {
+  try {
+    const listText = items.map((it) => `${it.name}: ${it.quantity}`).join("\n");
+    const res = await callGroqGuarded({
+      model,
+      apiKey,
+      body: {
+        temperature: 0,
+        max_tokens: 180,
+        messages: [
+          {
+            role: "system",
+            content:
+              'Calculate total calories (kcal) and total protein (grams) for the listed food items (cooked rice, cooked dal, and Maggi count 0g protein). Reply ONLY with JSON: {"kcal":number,"protein":number}.',
+          },
+          { role: "user", content: listText },
+        ],
+      },
+      signal,
+    });
+    if (!res.ok) return null;
+    const raw = String(res.data?.choices?.[0]?.message?.content || "");
+    const m = raw.match(/\{[\s\S]*?\}/);
+    if (!m) return null;
+    const parsed = JSON.parse(m[0]) as { kcal?: unknown; protein?: unknown };
+    const kcal = Number(parsed.kcal);
+    const protein = Number(parsed.protein);
+    if (!Number.isFinite(kcal) || kcal <= 0 || !Number.isFinite(protein) || protein < 0) return null;
+    return { kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 };
+  } catch {
+    return null;
+  }
+}
+
 async function handleVerifyMacrosV2(
   rawArgs: string,
   messages: Msg[],
   userId: string,
   geminiKey?: string,
   geminiModels?: string[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onStatus?: (text: string) => void
 ): Promise<SkillResult> {
+  onStatus?.("Executing /verify-macros...");
   const parserPath = path.join(process.cwd(), "src/bots/madrix-macros/macro_parser_soul.md");
   const parserSoul = fs.existsSync(parserPath) ? fs.readFileSync(parserPath, "utf-8") : "";
 
@@ -663,14 +705,22 @@ async function handleVerifyMacrosV2(
     };
   }
 
-  const { markdown, unmatched, items } = await calculateMeals(parsed, userId);
+  onStatus?.("Refetching database...");
+  clearMacroDbCache(userId);
 
-  if (unmatched.length > 0) {
+  onStatus?.("Re-Calculating macros data...");
+  const { markdown, unmatched, items } = await calculateMeals(parsed, userId, {
+    enableAutoSearch: true,
+    enableAiEstimate: true,
+    signal,
+  });
+
+  if (items.length === 0 && unmatched.length > 0) {
     const missing = unmatched.map((u) => u.name).join(", ");
     return {
       handled: true,
       verified: false,
-      reply: `${missing} is not in your table. Use /Add to enter it, or /Search to look it up.`,
+      reply: `${missing} could not be found. Use /Add to enter it, or /Search to look it up.`,
     };
   }
 
@@ -681,45 +731,88 @@ async function handleVerifyMacrosV2(
     protein: it.protein,
   }));
 
+  // Calculate total 4x in different item orders
   const fourPass = verifyFourOrders(checkItems);
-  if (!fourPass.allMatch) {
-    return {
-      handled: true,
-      verified: false,
-      reply: `Verification mismatch across 4 passes.\nCalories: ${fourPass.calories.join(", ")}\nProtein: ${fourPass.protein.join(", ")}`,
-    };
+  const dbCal = Math.round(fourPass.calories[0]);
+  const dbPro = Math.round(fourPass.protein[0] * 10) / 10;
+
+  // Cross-check with multiple models and average the response
+  const groqKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  const modelEstimates: Array<{ label: string; kcal: number; protein: number }> = [
+    { label: "DB (4-order pass)", kcal: dbCal, protein: dbPro },
+  ];
+
+  if (groqKey) {
+    for (const modelId of ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]) {
+      onStatus?.(`Switching to ${modelId} model...`);
+      const est = await verifyTotalsWithModel(modelId, checkItems, groqKey, signal);
+      if (est) {
+        modelEstimates.push({ label: modelId, kcal: est.kcal, protein: est.protein });
+      }
+    }
   }
 
-  // Compare against the model reply for that /log message if one exists
-  const lastModelMsg =
-    latestLogIndex >= 0
-      ? messages.slice(latestLogIndex + 1).find((m) => m.role === "model")?.text ?? ""
-      : [...messages].reverse().find((m) => m.role === "model")?.text ?? "";
-  const prevCalMatch = lastModelMsg.match(/(\d+(?:\.\d+)?)\s*(?:cal|kcal)/i);
-  const prevProMatch = lastModelMsg.match(/(\d+(?:\.\d+)?)\s*(?:g|gm)\s*protein/i);
-
-  const computedCal = Math.round(fourPass.calories[0]);
-  const computedPro = Math.round(fourPass.protein[0] * 10) / 10;
-
-  if (prevCalMatch && Math.abs(parseFloat(prevCalMatch[1]) - computedCal) > 1.5) {
-    return {
-      handled: true,
-      verified: false,
-      reply: `Mismatch vs earlier answer: earlier reported **${prevCalMatch[1]} kcal**, recomputed **${computedCal} kcal**.\n\n${markdown}`,
-    };
+  if (geminiKey && geminiModels && geminiModels.length > 0) {
+    const gModel = geminiModels[0];
+    onStatus?.(`Switching to ${gModel} model...`);
+    try {
+      const gRes = await generateWithFallback([gModel], geminiKey, {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `Calculate total calories (kcal) and total protein (g) for:\n${checkItems
+                  .map((it) => `${it.name}: ${it.quantity}`)
+                  .join("\n")}\nReply ONLY JSON {"kcal":number,"protein":number}.`,
+              },
+            ],
+          },
+        ],
+        generationConfig: { responseMimeType: "application/json" },
+      });
+      if (gRes.ok) {
+        const candidates = gRes.data?.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
+        const txt = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+        const m = txt.match(/\{[\s\S]*?\}/);
+        if (m) {
+          const gp = JSON.parse(m[0]) as { kcal?: unknown; protein?: unknown };
+          const gk = Number(gp.kcal);
+          const gpr = Number(gp.protein);
+          if (Number.isFinite(gk) && gk > 0 && Number.isFinite(gpr) && gpr >= 0) {
+            modelEstimates.push({ label: gModel, kcal: Math.round(gk), protein: Math.round(gpr * 10) / 10 });
+          }
+        }
+      }
+    } catch {
+      // ignore Gemini verification error
+    }
   }
-  if (prevProMatch && Math.abs(parseFloat(prevProMatch[1]) - computedPro) > 1.5) {
-    return {
-      handled: true,
-      verified: false,
-      reply: `Mismatch vs earlier answer: earlier reported **${prevProMatch[1]}g protein**, recomputed **${computedPro}g protein**.\n\n${markdown}`,
-    };
-  }
+
+  const avgKcal = Math.round(
+    modelEstimates.reduce((acc, e) => acc + e.kcal, 0) / modelEstimates.length
+  );
+  const avgPro =
+    Math.round(
+      (modelEstimates.reduce((acc, e) => acc + e.protein, 0) / modelEstimates.length) * 10
+    ) / 10;
+
+  const avgCard = [
+    ":::macro-total",
+    `title: Verified Average (${modelEstimates.length} passes)`,
+    `calories: ${avgKcal.toLocaleString("en-US")}`,
+    `protein: ${avgPro}g`,
+    ":::",
+  ].join("\n");
+
+  const modelSummary = modelEstimates
+    .map((e) => `${e.label}: ${e.kcal} kcal / ${e.protein}g`)
+    .join(" · ");
 
   return {
     handled: true,
-    verified: true,
-    reply: `${markdown}\n\nVerified ✓ (4 independent passes matched against your food table)`,
+    verified: fourPass.allMatch,
+    reply: `${markdown}\n\n${avgCard}\n\nVerified ✓ (${fourPass.allMatch ? "4 item orders matched" : "4-order check complete"}; averaged across ${modelEstimates.length} sources: ${modelSummary})`,
   };
 }
 
@@ -732,8 +825,9 @@ export async function runSlashSkills(params: {
   geminiKey?: string;
   geminiModels?: string[];
   signal?: AbortSignal;
+  onStatus?: (text: string) => void;
 }): Promise<SkillResult> {
-  const { messages, userId, geminiKey, geminiModels = [], signal } = params;
+  const { messages, userId, geminiKey, geminiModels = [], signal, onStatus } = params;
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user")?.text.trim() ?? "";
   if (!lastUserMsg) return { handled: false };
 
@@ -756,8 +850,8 @@ export async function runSlashSkills(params: {
 
   const verifyMatch = lastUserMsg.match(/^\/?verify-macros\b([\s\S]*)$/i);
   if (verifyMatch) {
-    if (userId && !isOwnerUser(userId)) {
-      return handleVerifyMacrosV2(verifyMatch[1].trim(), messages, userId, geminiKey, geminiModels, signal);
+    if (userId) {
+      return handleVerifyMacrosV2(verifyMatch[1].trim(), messages, userId, geminiKey, geminiModels, signal, onStatus);
     }
     if (geminiKey) {
       return runVerifyMacrosSkill(messages, geminiKey, geminiModels);

@@ -66,6 +66,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   const [outletDismissed, setOutletDismissed] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<{ role: "user" | "model"; text: string } | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; message: string }>>([]);
   const [mounted, setMounted] = useState(false);
   const lastTapRef = useRef<{ [idx: number]: number }>({});
@@ -302,15 +303,24 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   const send = async (overrideText?: string, baseMsgs?: Msg[], forceVoice = false) => {
     const rawCombined =
       overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
-    const q = rawCombined.trim();
-    if (!q || busy) return;
+    const trimmedInput = rawCombined.trim();
+    if (!trimmedInput || busy) return;
+    const q =
+      !overrideText && replyingTo
+        ? `[Replying to ${replyingTo.role === "model" ? bot.name : "You"}: "${replyingTo.text
+            .slice(0, 260)
+            .replace(/\s+/g, " ")}"]\n${trimmedInput}`
+        : trimmedInput;
     const wasVoice = forceVoice || (!overrideText && usedVoiceRef.current);
     usedVoiceRef.current = false;
     const sourceMsgs = baseMsgs ?? msgs;
     const next: Msg[] = [...sourceMsgs, { role: "user", text: q, t: Date.now() }];
     setMsgs(next);
     setText("");
-    if (!overrideText) setSelectedSkill(null);
+    if (!overrideText) {
+      setSelectedSkill(null);
+      setReplyingTo(null);
+    }
     setBusy(true);
 
     let reply = "Unable to reach agent. Please try again.";
@@ -742,6 +752,18 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      setReplyingTo({ role: msg.role, text: msg.text });
+                                      setOpenMenuIdx(null);
+                                      textareaRef.current?.focus();
+                                    }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[var(--ui-text)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer text-left"
+                                  >
+                                    <span className="material-symbols-outlined text-[14px] text-[#0066ff]">reply</span>
+                                    <span>Reply</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
                                       copyText(msg.text, idx);
                                       setOpenMenuIdx(null);
                                     }}
@@ -1159,6 +1181,31 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                       : "0 8px 24px -4px rgba(0,0,0,0.35)",
                 }}
               >
+                {/* WhatsApp-style Replying-to quote bar */}
+                {replyingTo && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="mx-2 mt-0.5 px-2.5 py-1.5 rounded-xl bg-zinc-900/90 border-l-2 border-[#0066ff] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[10.5px] font-bold text-[#38bdf8] leading-tight">
+                        Replying to {replyingTo.role === "model" ? bot.name : "You"}
+                      </div>
+                      <div className="text-[11.5px] text-zinc-300 truncate">
+                        {replyingTo.text.replace(/\s+/g, " ").trim()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      aria-label="Cancel reply"
+                      className="text-zinc-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-[14px]">close</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* Level 1: Full-width auto-growing input */}
                 <div className="flex items-start gap-1.5 w-full px-2">
                   {selectedSkill && (

@@ -126,6 +126,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const [replyingTo, setReplyingTo] = useState<{ role: "user" | "model"; text: string } | null>(null);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [openMenuIdx, setOpenMenuIdx] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -274,12 +275,21 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
     if (!activeAgent) return;
     const rawCombined =
       overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
-    const q = rawCombined.trim();
-    if (!q || busy) return;
+    const trimmedInput = rawCombined.trim();
+    if (!trimmedInput || busy) return;
+    const q =
+      !overrideText && replyingTo
+        ? `[Replying to ${replyingTo.role === "model" ? activeAgent.name : "You"}: "${replyingTo.text
+            .slice(0, 260)
+            .replace(/\s+/g, " ")}"]\n${trimmedInput}`
+        : trimmedInput;
     const wasVoice = forceVoice || (!overrideText && usedVoiceRef.current);
     usedVoiceRef.current = false;
     setText("");
-    if (!overrideText) setSelectedSkill(null);
+    if (!overrideText) {
+      setSelectedSkill(null);
+      setReplyingTo(null);
+    }
 
     const current = baseMessages ?? (msgsByAgent[activeAgent.id] ?? []);
     const next: Msg[] = [...current, { role: "user", text: q, t: Date.now() }];
@@ -1000,6 +1010,21 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                                       <button
                                         type="button"
                                         onClick={() => {
+                                          setReplyingTo({ role: msg.role, text: msg.text });
+                                          setOpenMenuIdx(null);
+                                          textareaRef.current?.focus();
+                                        }}
+                                        className={`w-full px-2.5 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-2 cursor-pointer text-left ${isDarkMode
+                                          ? "text-zinc-100 hover:bg-[#2a3040]"
+                                          : "text-[#1a1c1c] hover:bg-[#f3f4f3]"
+                                          }`}
+                                      >
+                                        <span className="material-symbols-outlined text-[14px] text-[#0066ff]">reply</span>
+                                        <span>Reply</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
                                           navigator.clipboard?.writeText(msg.text).catch(() => { });
                                           setCopiedIdx(idx);
                                           setTimeout(() => setCopiedIdx(null), 1500);
@@ -1205,6 +1230,29 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       }`}
                       style={{ fontFamily: "var(--font-poppins)" }}
                     >
+                      {replyingTo && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mx-2 mt-0.5 px-2.5 py-1.5 rounded-xl bg-zinc-900/90 border-l-2 border-[#0066ff] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10.5px] font-bold text-[#38bdf8] leading-tight">
+                              Replying to {replyingTo.role === "model" ? activeAgent.name : "You"}
+                            </div>
+                            <div className="text-[11.5px] text-zinc-300 truncate">
+                              {replyingTo.text.replace(/\s+/g, " ").trim()}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyingTo(null)}
+                            aria-label="Cancel reply"
+                            className="text-zinc-400 hover:text-white p-0.5 cursor-pointer shrink-0"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">close</span>
+                          </button>
+                        </div>
+                      )}
                       <div className="flex items-start gap-1.5 w-full px-2">
                         {selectedSkill && (
                           <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />

@@ -521,6 +521,7 @@ export async function runLLMPipeline(params: {
         geminiKey: creds.key,
         geminiModels: modelsToTry,
         signal: getCallSignal(globalSignal),
+        onStatus,
       });
       if (skillResult.handled) {
         const elapsed = Math.round(performance.now() - apiStartTime);
