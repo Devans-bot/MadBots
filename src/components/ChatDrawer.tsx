@@ -943,7 +943,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                     { cmd: "/log", label: "/log", hint: "Log a meal so /verify-macros can verify it" },
                     { cmd: "/outlet", label: "/outlet", hint: "Search a restaurant outlet first (KFC, BK...)" },
                     { cmd: "/Add", label: "/Add", hint: "Add a food or meal to your table" },
-                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 passes)" },
+                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 code passes)" },
                     { cmd: "/Update", label: "/Update", hint: "Update an existing food or brand item" },
                     { cmd: "/Search", label: "/Search", hint: "Search web for nutrition per 100g" },
                   ]

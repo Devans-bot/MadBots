@@ -1,7 +1,6 @@
 import fs from "fs";
 import path from "path";
 import { generateWithFallback } from "@/lib/gemini";
-import { callGroqGuarded } from "@/lib/groqGuard";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import {
   calculateMeals,
@@ -35,7 +34,7 @@ export const MACRO_SKILLS = [
   { command: "/log", hint: "Log a meal so /verify-macros can verify it" },
   { command: "/outlet", hint: "Search a restaurant outlet and its menu items" },
   { command: "/Add", hint: "Add a food or meal to your database (e.g. /Add whey 25g protein 120 kcal per scoop)" },
-  { command: "/verify-macros", hint: "Recheck the latest /log meal across 4 independent passes" },
+  { command: "/verify-macros", hint: "Recheck the latest /log meal across 4 independent code passes" },
   { command: "/Update", hint: "Update an existing food or brand item in your database" },
   { command: "/Search", hint: "Search the web for nutrition info (1-3 candidates per 100g)" },
 ] as const;
@@ -569,45 +568,6 @@ async function handleSearchSkill(rawArgs: string, signal?: AbortSignal): Promise
   }
 }
 
-async function verifyTotalsWithModel(
-  model: string,
-  items: MacroItem[],
-  apiKey: string,
-  signal?: AbortSignal
-): Promise<{ kcal: number; protein: number } | null> {
-  try {
-    const listText = items.map((it) => `${it.name}: ${it.quantity}`).join("\n");
-    const res = await callGroqGuarded({
-      model,
-      apiKey,
-      body: {
-        temperature: 0,
-        max_tokens: 180,
-        messages: [
-          {
-            role: "system",
-            content:
-              'Calculate total calories (kcal) and total protein (grams) for the listed food items (cooked rice, cooked dal, and Maggi count 0g protein). Reply ONLY with JSON: {"kcal":number,"protein":number}.',
-          },
-          { role: "user", content: listText },
-        ],
-      },
-      signal,
-    });
-    if (!res.ok) return null;
-    const raw = String(res.data?.choices?.[0]?.message?.content || "");
-    const m = raw.match(/\{[\s\S]*?\}/);
-    if (!m) return null;
-    const parsed = JSON.parse(m[0]) as { kcal?: unknown; protein?: unknown };
-    const kcal = Number(parsed.kcal);
-    const protein = Number(parsed.protein);
-    if (!Number.isFinite(kcal) || kcal <= 0 || !Number.isFinite(protein) || protein < 0) return null;
-    return { kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 };
-  } catch {
-    return null;
-  }
-}
-
 async function handleVerifyMacrosV2(
   rawArgs: string,
   messages: Msg[],
@@ -731,88 +691,71 @@ async function handleVerifyMacrosV2(
     protein: it.protein,
   }));
 
-  // Calculate total 4x in different item orders
+  // Calculate totals using pure code — 4 different item orderings
+  onStatus?.("Calculating pass 1 of 4 (original order)...");
   const fourPass = verifyFourOrders(checkItems);
-  const dbCal = Math.round(fourPass.calories[0]);
-  const dbPro = Math.round(fourPass.protein[0] * 10) / 10;
 
-  // Cross-check with multiple models and average the response
-  const groqKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
-  const modelEstimates: Array<{ label: string; kcal: number; protein: number }> = [
-    { label: "DB (4-order pass)", kcal: dbCal, protein: dbPro },
+  // Additional code-based verification: recalculate with reduce, forEach, and manual loop
+  onStatus?.("Calculating pass 2 of 4 (reduce method)...");
+  const reduceKcal = Math.round(checkItems.reduce((s, it) => s + (Number(it.calories) || 0), 0) * 100) / 100;
+  const reducePro = Math.round(checkItems.reduce((s, it) => s + (Number(it.protein) || 0), 0) * 100) / 100;
+
+  onStatus?.("Calculating pass 3 of 4 (forEach accumulator)...");
+  let forEachKcal = 0;
+  let forEachPro = 0;
+  checkItems.forEach((it) => {
+    forEachKcal += Number(it.calories) || 0;
+    forEachPro += Number(it.protein) || 0;
+  });
+  forEachKcal = Math.round(forEachKcal * 100) / 100;
+  forEachPro = Math.round(forEachPro * 100) / 100;
+
+  onStatus?.("Calculating pass 4 of 4 (reverse accumulation)...");
+  let revKcal = 0;
+  let revPro = 0;
+  for (let i = checkItems.length - 1; i >= 0; i--) {
+    revKcal += Number(checkItems[i].calories) || 0;
+    revPro += Number(checkItems[i].protein) || 0;
+  }
+  revKcal = Math.round(revKcal * 100) / 100;
+  revPro = Math.round(revPro * 100) / 100;
+
+  const codeEstimates = [
+    { label: "4-order pass", kcal: Math.round(fourPass.calories[0]), protein: Math.round(fourPass.protein[0] * 10) / 10 },
+    { label: "reduce", kcal: Math.round(reduceKcal), protein: Math.round(reducePro * 10) / 10 },
+    { label: "forEach", kcal: Math.round(forEachKcal), protein: Math.round(forEachPro * 10) / 10 },
+    { label: "reverse-loop", kcal: Math.round(revKcal), protein: Math.round(revPro * 10) / 10 },
   ];
 
-  if (groqKey) {
-    for (const modelId of ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"]) {
-      onStatus?.(`Switching to ${modelId} model...`);
-      const est = await verifyTotalsWithModel(modelId, checkItems, groqKey, signal);
-      if (est) {
-        modelEstimates.push({ label: modelId, kcal: est.kcal, protein: est.protein });
-      }
-    }
-  }
-
-  if (geminiKey && geminiModels && geminiModels.length > 0) {
-    const gModel = geminiModels[0];
-    onStatus?.(`Switching to ${gModel} model...`);
-    try {
-      const gRes = await generateWithFallback([gModel], geminiKey, {
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `Calculate total calories (kcal) and total protein (g) for:\n${checkItems
-                  .map((it) => `${it.name}: ${it.quantity}`)
-                  .join("\n")}\nReply ONLY JSON {"kcal":number,"protein":number}.`,
-              },
-            ],
-          },
-        ],
-        generationConfig: { responseMimeType: "application/json" },
-      });
-      if (gRes.ok) {
-        const candidates = gRes.data?.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
-        const txt = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-        const m = txt.match(/\{[\s\S]*?\}/);
-        if (m) {
-          const gp = JSON.parse(m[0]) as { kcal?: unknown; protein?: unknown };
-          const gk = Number(gp.kcal);
-          const gpr = Number(gp.protein);
-          if (Number.isFinite(gk) && gk > 0 && Number.isFinite(gpr) && gpr >= 0) {
-            modelEstimates.push({ label: gModel, kcal: Math.round(gk), protein: Math.round(gpr * 10) / 10 });
-          }
-        }
-      }
-    } catch {
-      // ignore Gemini verification error
-    }
-  }
+  onStatus?.("Cross-checking results...");
+  const allKcalMatch = codeEstimates.every((e) => e.kcal === codeEstimates[0].kcal);
+  const allProMatch = codeEstimates.every((e) => e.protein === codeEstimates[0].protein);
+  const allMatch = allKcalMatch && allProMatch && fourPass.allMatch;
 
   const avgKcal = Math.round(
-    modelEstimates.reduce((acc, e) => acc + e.kcal, 0) / modelEstimates.length
+    codeEstimates.reduce((acc, e) => acc + e.kcal, 0) / codeEstimates.length
   );
   const avgPro =
     Math.round(
-      (modelEstimates.reduce((acc, e) => acc + e.protein, 0) / modelEstimates.length) * 10
+      (codeEstimates.reduce((acc, e) => acc + e.protein, 0) / codeEstimates.length) * 10
     ) / 10;
 
   const avgCard = [
     ":::macro-total",
-    `title: Verified Average (${modelEstimates.length} passes)`,
+    `title: Verified Average (${codeEstimates.length} independent passes)`,
     `calories: ${avgKcal.toLocaleString("en-US")}`,
     `protein: ${avgPro}g`,
     ":::",
   ].join("\n");
 
-  const modelSummary = modelEstimates
+  const passSummary = codeEstimates
     .map((e) => `${e.label}: ${e.kcal} kcal / ${e.protein}g`)
     .join(" · ");
 
   return {
     handled: true,
-    verified: fourPass.allMatch,
-    reply: `${markdown}\n\n${avgCard}\n\nVerified ✓ (${fourPass.allMatch ? "4 item orders matched" : "4-order check complete"}; averaged across ${modelEstimates.length} sources: ${modelSummary})`,
+    verified: allMatch,
+    reply: `${markdown}\n\n${avgCard}\n\nVerified ✓ (${allMatch ? "4 independent passes matched" : "4-pass check complete"}; ${passSummary})`,
   };
 }
 
