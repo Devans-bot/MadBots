@@ -859,8 +859,8 @@ export async function runLLMPipeline(params: {
   }
 
   // Stage 0.5: Hybrid Fast-Path for Macro-Chief (Code parser -> Groq parser fallback -> foodLookup)
-  // Skip fast-path on a new user's very first message so the AI runs onboarding first
-  if (bot.id === "madrix-macros" && !(isNewUserFirstChat && (messages as Msg[]).length <= 1)) {
+  // Skip fast-path during a new user's first-chat onboarding so the AI handles the entire setup flow
+  if (bot.id === "madrix-macros" && !isNewUserFirstChat) {
     if (globalSignal.aborted) return deadlineExceeded();
     const lastUserText = [...(messages as Msg[])].reverse().find((m) => m.role === "user")?.text ?? "";
     const hybrid = await tryHybridMacrosPipeline(
