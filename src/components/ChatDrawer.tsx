@@ -822,33 +822,6 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                                 );
                               })}
 
-                            {!isUser && msg.computedItems && msg.computedItems.length > 0 && (
-                              <button
-                                type="button"
-                                disabled={msg.loggedToToday}
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  const r = await fetch("/api/macros/log", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ items: msg.computedItems }),
-                                  });
-                                  if (r.ok) {
-                                    setMsgs((prev) =>
-                                      prev.map((m, i) => (i === idx ? { ...m, loggedToToday: true } : m))
-                                    );
-                                    showToast("Logged to today's meals!");
-                                  }
-                                }}
-                                className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer disabled:opacity-60"
-                              >
-                                <span className="material-symbols-outlined text-[13px]">
-                                  {msg.loggedToToday ? "check_circle" : "add_task"}
-                                </span>
-                                <span>{msg.loggedToToday ? "Logged today" : "Log to today's meals"}</span>
-                              </button>
-                            )}
-
                             {!isUser && msg.isError && msg.retryPrompt && (
                               <button
                                 type="button"
