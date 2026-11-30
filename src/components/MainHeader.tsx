@@ -102,10 +102,12 @@ export function MainHeader({
           <button
             type="button"
             onClick={onSettingsClick}
-            aria-label="Settings"
+            aria-label={activeBot?.id === "madrix-macros" ? "Macro-Chief options" : "Settings"}
             className="w-9 h-9 rounded-full flex items-center justify-center text-[var(--ui-muted)] hover:text-[var(--ui-text)] hover:bg-zinc-500/10 transition-all duration-150 cursor-pointer active:scale-95 shrink-0"
           >
-            <span className="material-symbols-outlined text-[22px]">settings</span>
+            <span className="material-symbols-outlined text-[22px]">
+              {activeBot?.id === "madrix-macros" ? "menu" : "settings"}
+            </span>
           </button>
         ) : (
           <Link

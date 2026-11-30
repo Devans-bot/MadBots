@@ -5,6 +5,7 @@ import { BOTS, type Bot } from "@/lib/bots";
 import { MainHeader } from "@/components/MainHeader";
 import { ChatDrawer } from "@/components/ChatDrawer";
 import { SettingsDrawer } from "@/components/SettingsDrawer";
+import { MacroChiefDrawer } from "@/components/MacroChiefDrawer";
 import { DesktopWorkspace } from "@/components/DesktopWorkspace";
 import { AddAgentDrawer } from "@/components/AddAgentDrawer";
 import { BotProfileView } from "@/components/BotProfileView";
@@ -20,6 +21,7 @@ export default function Home() {
   const [activeBotId, setActiveBotId] = useState<string | null>(null);
   const [showBotProfile, setShowBotProfile] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showMacroDrawer, setShowMacroDrawer] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showMarketplace, setShowMarketplace] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -171,6 +173,10 @@ export default function Home() {
             if (activeBotId) setShowBotProfile(true);
           }}
           onSettingsClick={() => {
+            if (activeBotId === "madrix-macros") {
+              setShowMacroDrawer(true);
+              return;
+            }
             setActiveBotId(null);
             setShowBotProfile(false);
             setShowAddModal(false);
@@ -370,6 +376,11 @@ export default function Home() {
       {/* Settings Drawer sliding up over bottom 10px of MainHeader (Mobile only) */}
       {showSettings && (
         <SettingsDrawer installedBotIds={userBotIds} onClose={() => setShowSettings(false)} />
+      )}
+
+      {/* Macro-Chief Slide-Up Options Drawer */}
+      {showMacroDrawer && (
+        <MacroChiefDrawer onClose={() => setShowMacroDrawer(false)} />
       )}
       </div>
 

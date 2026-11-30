@@ -210,6 +210,17 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     };
   }, [key, bot.id]);
 
+  useEffect(() => {
+    const onExternalClear = (e: Event) => {
+      const detail = (e as CustomEvent<{ botId?: string }>).detail;
+      if (detail?.botId === bot.id) {
+        setMsgs((prev) => prev.filter((m) => m.starred));
+      }
+    };
+    window.addEventListener("madbots:clear-chat", onExternalClear);
+    return () => window.removeEventListener("madbots:clear-chat", onExternalClear);
+  }, [bot.id]);
+
   const handleClearChat = async () => {
     try {
       await fetch(`/api/chat/history?botId=${encodeURIComponent(bot.id)}`, { method: "DELETE" });
