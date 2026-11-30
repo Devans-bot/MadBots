@@ -564,10 +564,33 @@ async function handleVerifyMacrosV2(
     }
   }
 
-  const latestLogText =
+  let latestLogText =
     latestLogIndex >= 0
       ? messages[latestLogIndex].text.trim().replace(/^\/log\b\s*/i, "").trim()
       : "";
+
+  if (!latestLogText && !rawArgs && userId) {
+    try {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        const { data: dbLogs } = await admin
+          .from("bot_messages")
+          .select("text")
+          .eq("user_id", userId)
+          .eq("bot_id", "madrix-macros")
+          .eq("role", "user")
+          .ilike("text", "/log%")
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false })
+          .limit(1);
+        if (dbLogs && dbLogs[0]?.text) {
+          latestLogText = String(dbLogs[0].text).trim().replace(/^\/log\b\s*/i, "").trim();
+        }
+      }
+    } catch {
+      // ignore DB fallback error
+    }
+  }
 
   const targetText = rawArgs || latestLogText;
 

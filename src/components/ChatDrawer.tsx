@@ -322,7 +322,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
       // and NOT sent to the model for response generation.
       const activeUnstarredHistory = next.filter((m) => !m.starred);
       const messagesToSend =
-        activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-4) : [{ role: "user", text: q }];
+        activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-12) : [{ role: "user", text: q }];
       setStatusText(bot.id === "madrix-macros" ? "Finding food items..." : null);
       const r = await fetch("/api/chat", {
         method: "POST",

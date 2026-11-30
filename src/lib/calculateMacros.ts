@@ -13,7 +13,7 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 export interface ParsedItem {
   name: string;
   qty: number;
-  unit: "g" | "ml" | "count";
+  unit: "g" | "ml" | "count" | "cal";
 }
 
 export interface ParsedMealLog {
@@ -66,16 +66,18 @@ export function hasExplicitMealLabels(rawText: string): boolean {
 }
 
 export function dedupeMealItems(items: ParsedItem[]): ParsedItem[] {
-  const seen = new Set<string>();
-  const result: ParsedItem[] = [];
+  const byKey = new Map<string, ParsedItem>();
   for (const item of items) {
     const normName = sortedTokenKey(item.name) || item.name.toLowerCase().trim();
     const key = `${normName}:${item.unit}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(item);
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.qty = Math.round((existing.qty + (Number(item.qty) || 0)) * 100) / 100;
+    } else {
+      byKey.set(key, { ...item });
+    }
   }
-  return result;
+  return Array.from(byKey.values());
 }
 
 export function normalizeParsedMealLog(parsed: ParsedMealLog, rawText?: string): ParsedMealLog {
@@ -158,7 +160,7 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
     // Match either:
     // 1) <name> <qty><unit?>   e.g. "banana 100gm", "eggs whole 4", "milk 400ml"
     // 2) <qty><unit?> <name>   e.g. "100g oats", "1 classic zinger burger", "400ml milk"
-    const unitRe = "(?:gm|gms|g|grams|gram|ml|l|pcs|pc|piece|pieces|egg|eggs|scoop|scoops|count)";
+    const unitRe = "(?:gm|gms|g|grams|gram|ml|l|pcs|pc|piece|pieces|egg|eggs|scoop|scoops|count|kcal|cals|cal)";
     const tokenStream = block.split(/\s+/);
 
     const items: ParsedItem[] = [];
@@ -229,10 +231,11 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
   return { isNonMeal: false, usedMealLabels, meals };
 }
 
-function mapUnitToken(rawUnit: string): "g" | "ml" | "count" {
+function mapUnitToken(rawUnit: string): "g" | "ml" | "count" | "cal" {
   const u = rawUnit.toLowerCase();
   if (u === "ml" || u === "l") return "ml";
   if (u === "g" || u === "gm" || u === "gms" || u === "gram" || u === "grams") return "g";
+  if (u === "cal" || u === "cals" || u === "kcal") return "cal";
   return "count";
 }
 
@@ -382,6 +385,30 @@ export async function calculateMeals(
 
   for (const group of parsed.meals || []) {
     for (const item of group.items || []) {
+      if (item.unit === "cal") {
+        if (!foundNotified) {
+          foundNotified = true;
+          options?.onFoundAny?.();
+        }
+        const qty = Number(item.qty) || 0;
+        totalKcal += qty;
+        const displayName = multiMeal ? `Meal ${group.meal}: ${item.name}` : item.name;
+        const note = "User provided cal";
+        items.push({
+          meal: group.meal,
+          name: item.name,
+          qty,
+          unit: "cal",
+          kcal: Math.round(qty * 100) / 100,
+          protein: 0,
+          carbs: null,
+          fat: null,
+          note,
+        });
+        rows.push(`| ${displayName} | ${Math.round(qty)} cal | ${Math.round(qty)} kcal | 0 g | ${note} |`);
+        continue;
+      }
+
       const match = userId
         ? await lookupFoodItem(userId, item.name, { preferredOutlet: options?.preferredOutlet })
         : null;

@@ -293,7 +293,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
     try {
       const activeUnstarredHistory = next.filter((m) => !m.starred);
       const messagesToSend =
-        activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-4) : [{ role: "user", text: q }];
+        activeUnstarredHistory.length > 0 ? activeUnstarredHistory.slice(-12) : [{ role: "user", text: q }];
 
       setStatusText(activeAgent.id === "madrix-macros" ? "Finding food items..." : null);
       const r = await fetch("/api/chat", {
