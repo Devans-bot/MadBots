@@ -237,6 +237,14 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   );
 
   const activeMessages = activeAgent ? msgsByAgent[activeAgent.id] ?? [] : [];
+  const effOutletText =
+    activeAgent?.id === "madrix-macros"
+      ? selectedSkill === "/outlet"
+        ? `/outlet ${text}`
+        : text
+      : "";
+  const outletSuggestions = useOutletSuggestions(effOutletText, outletDismissed);
+  const outletMenuSuggestions = useOutletMenuSuggestions(effOutletText, outletDismissed);
 
   const toggleStar = (idx: number) => {
     if (!activeAgent) return;
@@ -1104,45 +1112,36 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                     )}
 
                     {/* /outlet Brand & Menu Suggestion Boxes */}
-                    {activeAgent.id === "madrix-macros" && (() => {
-                      const effOutletText = selectedSkill === "/outlet" ? `/outlet ${text}` : text;
-                      const sug = useOutletSuggestions(effOutletText, outletDismissed);
-                      const menuSug = useOutletMenuSuggestions(effOutletText, outletDismissed);
-                      if (sug.open) {
-                        return (
-                          <OutletSuggestionBox
-                            options={sug.options}
-                            selectedIndex={Math.min(outletSelectedIdx, sug.options.length - 1)}
-                            onSelect={(outlet) => {
-                              setSelectedSkill("/outlet");
-                              setText(`${outlet.label} `);
-                              setOutletDismissed(false);
-                              setOutletSelectedIdx(0);
-                              textareaRef.current?.focus();
-                            }}
-                            onDismiss={() => setOutletDismissed(true)}
-                          />
-                        );
-                      }
-                      if (menuSug.open && menuSug.outlet) {
-                        return (
-                          <OutletMenuSuggestionBox
-                            outletLabel={menuSug.outlet.label}
-                            items={menuSug.items}
-                            selectedIndex={Math.min(outletSelectedIdx, menuSug.items.length - 1)}
-                            onSelect={(item) => {
-                              setSelectedSkill("/outlet");
-                              setText(`${menuSug.outlet!.label} ${menuSug.qtyPrefix}${item.name} `);
-                              setOutletDismissed(true);
-                              setOutletSelectedIdx(0);
-                              textareaRef.current?.focus();
-                            }}
-                            onDismiss={() => setOutletDismissed(true)}
-                          />
-                        );
-                      }
-                      return null;
-                    })()}
+                    {activeAgent.id === "madrix-macros" && outletSuggestions.open && (
+                      <OutletSuggestionBox
+                        options={outletSuggestions.options}
+                        selectedIndex={Math.min(outletSelectedIdx, outletSuggestions.options.length - 1)}
+                        onSelect={(outlet) => {
+                          setSelectedSkill("/outlet");
+                          setText(`${outlet.label} `);
+                          setOutletDismissed(false);
+                          setOutletSelectedIdx(0);
+                          textareaRef.current?.focus();
+                        }}
+                        onDismiss={() => setOutletDismissed(true)}
+                      />
+                    )}
+
+                    {activeAgent.id === "madrix-macros" && outletMenuSuggestions.open && outletMenuSuggestions.outlet && (
+                      <OutletMenuSuggestionBox
+                        outletLabel={outletMenuSuggestions.outlet.label}
+                        items={outletMenuSuggestions.items}
+                        selectedIndex={Math.min(outletSelectedIdx, outletMenuSuggestions.items.length - 1)}
+                        onSelect={(item) => {
+                          setSelectedSkill("/outlet");
+                          setText(`${outletMenuSuggestions.outlet!.label} ${outletMenuSuggestions.qtyPrefix}${item.name} `);
+                          setOutletDismissed(true);
+                          setOutletSelectedIdx(0);
+                          textareaRef.current?.focus();
+                        }}
+                        onDismiss={() => setOutletDismissed(true)}
+                      />
+                    )}
 
                     {/* Slash Command Hints when typing "/" */}
                     {activeAgent.id === "madrix-macros" && !selectedSkill && text.startsWith("/") && !text.includes(" ") && !/^\/outlet\b/i.test(text) && (
@@ -1210,18 +1209,15 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                             return;
                           }
                           if (activeAgent.id === "madrix-macros") {
-                            const effOutletText = selectedSkill === "/outlet" ? `/outlet ${text}` : text;
-                            const sug = useOutletSuggestions(effOutletText, outletDismissed);
-                            const menuSug = useOutletMenuSuggestions(effOutletText, outletDismissed);
-                            if (sug.open) {
+                            if (outletSuggestions.open) {
                               if (e.key === "ArrowDown") {
                                 e.preventDefault();
-                                setOutletSelectedIdx((prev) => (prev + 1) % sug.options.length);
+                                setOutletSelectedIdx((prev) => (prev + 1) % outletSuggestions.options.length);
                                 return;
                               }
                               if (e.key === "ArrowUp") {
                                 e.preventDefault();
-                                setOutletSelectedIdx((prev) => (prev - 1 + sug.options.length) % sug.options.length);
+                                setOutletSelectedIdx((prev) => (prev - 1 + outletSuggestions.options.length) % outletSuggestions.options.length);
                                 return;
                               }
                               if (e.key === "Escape") {
@@ -1231,7 +1227,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               }
                               if (e.key === "Enter" && !e.shiftKey) {
                                 e.preventDefault();
-                                const chosen = sug.options[Math.min(outletSelectedIdx, sug.options.length - 1)];
+                                const chosen = outletSuggestions.options[Math.min(outletSelectedIdx, outletSuggestions.options.length - 1)];
                                 if (chosen) {
                                   setSelectedSkill("/outlet");
                                   setText(`${chosen.label} `);
@@ -1240,15 +1236,15 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                                 return;
                               }
                             }
-                            if (menuSug.open && menuSug.outlet) {
+                            if (outletMenuSuggestions.open && outletMenuSuggestions.outlet) {
                               if (e.key === "ArrowDown") {
                                 e.preventDefault();
-                                setOutletSelectedIdx((prev) => (prev + 1) % menuSug.items.length);
+                                setOutletSelectedIdx((prev) => (prev + 1) % outletMenuSuggestions.items.length);
                                 return;
                               }
                               if (e.key === "ArrowUp") {
                                 e.preventDefault();
-                                setOutletSelectedIdx((prev) => (prev - 1 + menuSug.items.length) % menuSug.items.length);
+                                setOutletSelectedIdx((prev) => (prev - 1 + outletMenuSuggestions.items.length) % outletMenuSuggestions.items.length);
                                 return;
                               }
                               if (e.key === "Escape") {
@@ -1258,10 +1254,10 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               }
                               if (e.key === "Enter" && !e.shiftKey) {
                                 e.preventDefault();
-                                const chosenItem = menuSug.items[Math.min(outletSelectedIdx, menuSug.items.length - 1)];
+                                const chosenItem = outletMenuSuggestions.items[Math.min(outletSelectedIdx, outletMenuSuggestions.items.length - 1)];
                                 if (chosenItem) {
                                   setSelectedSkill("/outlet");
-                                  setText(`${menuSug.outlet.label} ${menuSug.qtyPrefix}${chosenItem.name} `);
+                                  setText(`${outletMenuSuggestions.outlet.label} ${outletMenuSuggestions.qtyPrefix}${chosenItem.name} `);
                                   setOutletDismissed(true);
                                   setOutletSelectedIdx(0);
                                 }
