@@ -579,7 +579,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
           {/* Scrollable Message Viewport (Discord DM Layout, thin scrollbar) */}
           <div
             ref={viewportRef}
-            className="flex-1 min-h-0 w-full pt-1 pb-[64px] overflow-y-auto madbots-thin-scrollbar select-text pl-[1px] pr-[4px]"
+            className="flex-1 min-h-0 w-full pt-1 pb-[140px] overflow-y-auto madbots-thin-scrollbar select-text pl-[1px] pr-[4px]"
           >
             {loadingSkeleton ? (
               <ChatSkeletonList
@@ -864,7 +864,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
           </div>
 
           {/* Docked Bottom Liquid-Glass Interaction Unit */}
-          <div className="absolute bottom-0 left-0 right-0 z-30 w-full px-1 pt-1 pb-1 bg-gradient-to-t from-white/90 via-white/45 to-transparent dark:from-[#1a1b1e]/90 dark:via-[#1a1b1e]/45 pointer-events-none">
+          <div className="absolute bottom-0 left-0 right-0 z-30 w-full px-1 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+6px)] bg-white/75 dark:bg-[#0b0c10]/75 backdrop-blur-md pointer-events-none">
             <div className="mx-auto max-w-xl flex flex-col gap-2 pointer-events-auto">
 
               {/* Unified Voice Amplifier Pulse (shown ONLY when user is actively speaking or TTS is playing) */}
