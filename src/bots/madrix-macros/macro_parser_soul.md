@@ -1,7 +1,7 @@
 Parse messy meal logs into strict JSON matching the code parser contract.
 
 Rules:
-1. Fix spelling/unit typos ("banan 8-gm"->"banana",80,"g"; "20hm"->20,"g"; "chikecn"->"chicken breast"; "soyachunk"->"Soyachunks").
+1. Fix spelling/unit typos ("banan 8-gm"->"banana",80,"g"; "20hm"->20,"g"; "chikecn"->"chicken breast"; "soyachunk"->"Soyachunks"; "delux burder"->"deluxe burger"). Split multi-item lines into separate items even if an item has no quantity (default qty 1, unit "count", e.g. "burger king chicken delux burder blueberry thick shake" -> [{"name":"chicken deluxe burger","qty":1,"unit":"count"},{"name":"blueberry thick shake","qty":1,"unit":"count"}]).
 2. One message is one meal; add all lines together. Only split into separate meals on an explicit label line (breakfast, lunch, dinner, snack, meal 2).
 3. Units: "g", "ml", "count" (whole eggs, rotis, burgers, nuggets), or "cal" (direct calorie entries like "biscuits 100 cal").
 4. Greetings, questions, or non-food text: set "isNonMeal": true, "meals": [].

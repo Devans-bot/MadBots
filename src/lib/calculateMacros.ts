@@ -152,75 +152,75 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
   const meals: { meal: number; items: ParsedItem[] }[] = [];
 
   for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-    let block = blocks[bIdx].trim();
+    const block = blocks[bIdx].trim();
     if (!block) continue;
 
-    // Normalize separators (",", "&", "and", newlines) into spaces while keeping token structure
-    block = block.replace(/[\r\n,]+/g, " ").replace(/\s+&\s+|\s+and\s+/gi, " ").trim();
-
-    // Match either:
-    // 1) <name> <qty><unit?>   e.g. "banana 100gm", "eggs whole 4", "milk 400ml"
-    // 2) <qty><unit?> <name>   e.g. "100g oats", "1 classic zinger burger", "400ml milk"
     const unitRe = "(?:gm|gms|g|grams|gram|ml|l|pcs|pc|piece|pieces|egg|eggs|scoop|scoops|count|kcal|cals|cal)";
-    const tokenStream = block.split(/\s+/);
-
     const items: ParsedItem[] = [];
-    let i = 0;
 
-    while (i < tokenStream.length) {
-      // Case A: starts with number (e.g., "100gm oats" or "1 classic zinger burger")
-      const leadingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
-      if (leadingNumMatch) {
-        const qty = parseFloat(leadingNumMatch[1]);
-        let unitToken = leadingNumMatch[2] || "";
+    // Parse line by line so one line's pattern never bleeds into the next line
+    for (const rawLine of block.split(/\r?\n/)) {
+      const line = rawLine
+        .replace(/,/g, " ")
+        .replace(/\s+&\s+|\s+and\s+/gi, " ")
+        .trim();
+      if (!line) continue;
+
+      const tokenStream = line.split(/\s+/);
+      let i = 0;
+
+      while (i < tokenStream.length) {
+        // Case A: starts with number (e.g., "15gm white bread", "100g oats", "1 classic zinger burger")
+        const leadingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
+        if (leadingNumMatch) {
+          const qty = parseFloat(leadingNumMatch[1]);
+          let unitToken = leadingNumMatch[2] || "";
+          i++;
+          if (!unitToken && i < tokenStream.length && new RegExp(`^${unitRe}$`, "i").test(tokenStream[i])) {
+            unitToken = tokenStream[i];
+            i++;
+          }
+          const nameTokens: string[] = [];
+          while (i < tokenStream.length && !/^\d+(?:\.\d+)?/.test(tokenStream[i])) {
+            nameTokens.push(tokenStream[i]);
+            i++;
+          }
+          if (nameTokens.length === 0) return null;
+          items.push({
+            name: nameTokens.join(" "),
+            qty,
+            unit: mapUnitToken(unitToken),
+          });
+          continue;
+        }
+
+        // Case B: <name tokens...> <qty><unit?>
+        const nameTokens: string[] = [];
+        while (i < tokenStream.length && !/^\d+(?:\.\d+)?/.test(tokenStream[i])) {
+          nameTokens.push(tokenStream[i]);
+          i++;
+        }
+        if (nameTokens.length === 0 || i >= tokenStream.length) {
+          return null; // Unpaired trailing words -> let Groq parser handle
+        }
+
+        const trailingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
+        if (!trailingNumMatch) return null;
+
+        const qty = parseFloat(trailingNumMatch[1]);
+        let unitToken = trailingNumMatch[2] || "";
         i++;
         if (!unitToken && i < tokenStream.length && new RegExp(`^${unitRe}$`, "i").test(tokenStream[i])) {
           unitToken = tokenStream[i];
           i++;
         }
-        const nameTokens: string[] = [];
-        while (
-          i < tokenStream.length &&
-          !/^\d+(?:\.\d+)?/.test(tokenStream[i])
-        ) {
-          nameTokens.push(tokenStream[i]);
-          i++;
-        }
-        if (nameTokens.length === 0) return null;
+
         items.push({
           name: nameTokens.join(" "),
           qty,
           unit: mapUnitToken(unitToken),
         });
-        continue;
       }
-
-      // Case B: <name tokens...> <qty><unit?>
-      const nameTokens: string[] = [];
-      while (i < tokenStream.length && !/^\d+(?:\.\d+)?/.test(tokenStream[i])) {
-        nameTokens.push(tokenStream[i]);
-        i++;
-      }
-      if (nameTokens.length === 0 || i >= tokenStream.length) {
-        return null; // Unpaired trailing words -> let Groq parser handle or reject
-      }
-
-      const trailingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
-      if (!trailingNumMatch) return null;
-
-      const qty = parseFloat(trailingNumMatch[1]);
-      let unitToken = trailingNumMatch[2] || "";
-      i++;
-      if (!unitToken && i < tokenStream.length && new RegExp(`^${unitRe}$`, "i").test(tokenStream[i])) {
-        unitToken = tokenStream[i];
-        i++;
-      }
-
-      items.push({
-        name: nameTokens.join(" "),
-        qty,
-        unit: mapUnitToken(unitToken),
-      });
     }
 
     const dedupedItems = dedupeMealItems(items);
@@ -555,39 +555,52 @@ export async function calculateMeals(
     ? String(Math.round(totalProtein))
     : totalProtein.toFixed(1);
 
-  const lines: string[] = [
-    "Bro, here's your complete macro breakdown using your saved personal food values.",
-    "",
-    "**Daily food macros**",
-    "| Food item | Quantity | Calories | Protein |",
-    "| :--- | :--- | :--- | :--- |",
-    ...rows,
-    "",
+  const isOutletLookup = Boolean(options?.preferredOutlet);
+  const greetings = [
+    "Locked in, bro — here's your macro breakdown:",
+    "Got you, bro — tallied up your numbers:",
+    "Clean log, bro — here's how your macros stack up:",
+    "All weighed up, bro — here's your breakdown:",
   ];
+  const greeting = greetings[(items.length + Math.round(totalKcal)) % greetings.length];
 
-  if (notFoundItems.length > 0) {
-    lines.push(
-      "**Not found (excluded from total):** " + notFoundItems.map((u) => u.name).join(", "),
-      "",
-      "**Partial total (excludes missing items)**",
-      `**${finalKcal}** Calories (kcal)`,
-      "",
-      `**${finalProtein}g** Protein`
-    );
+  const lines: string[] = [];
+  if (isOutletLookup) {
+    if (notFoundItems.length > 0) {
+      lines.push(
+        `**Partial total (excludes missing items):** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
+        ""
+      );
+    } else {
+      lines.push(`**Total:** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`, "");
+    }
   } else {
-    lines.push(
-      "**Daily total**",
-      `**${finalKcal}** Calories (kcal)`,
-      "",
-      `**${finalProtein}g** Protein`
-    );
+    lines.push(greeting, "");
+    if (notFoundItems.length > 0) {
+      lines.push(
+        `**Partial total (excludes missing items):** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
+        ""
+      );
+    } else {
+      lines.push(
+        `**Total Macros:** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
+        ""
+      );
+    }
   }
 
-  if (summaryBullets.length > 0 || calNotes.length > 0) {
-    lines.push("", "**Daily summary:**", ...summaryBullets);
-    if (calNotes.length > 0) {
-      lines.push(`*${calNotes.join(" ")}*`);
-    }
+  lines.push(
+    "| Food item | Quantity | Calories | Protein |",
+    "| :--- | :--- | :--- | :--- |",
+    ...rows
+  );
+
+  if (notFoundItems.length > 0) {
+    lines.push("", "**Not found (excluded from total):** " + notFoundItems.map((u) => u.name).join(", "));
+  }
+
+  if (calNotes.length > 0) {
+    lines.push("", `*${calNotes.join(" ")}*`);
   }
 
   if (webAddedItems.length > 0) {

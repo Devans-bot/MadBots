@@ -554,20 +554,36 @@ async function handleVerifyMacrosV2(
   const parserPath = path.join(process.cwd(), "src/bots/madrix-macros/macro_parser_soul.md");
   const parserSoul = fs.existsSync(parserPath) ? fs.readFileSync(parserPath, "utf-8") : "";
 
-  // Only analyze the latest user message marked with /log
+  // Only analyze the latest user message marked with /log (e.g. "/log 100g oats" or "fine /log the above meals")
   let latestLogIndex = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.role === "user" && /^\/log\b/i.test(m.text.trim())) {
+    if (m.role === "user" && /(?:^|\s)\/log\b/i.test(m.text.trim())) {
       latestLogIndex = i;
       break;
     }
   }
 
-  let latestLogText =
-    latestLogIndex >= 0
-      ? messages[latestLogIndex].text.trim().replace(/^\/log\b\s*/i, "").trim()
-      : "";
+  const extractAfterLog = (raw: string) => {
+    const m = raw.trim().match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
+    if (!m) return "";
+    const after = m[1].trim();
+    if (/^(?:the\s+)?(?:above(?:\s+meals?)?|this|these|that|it|my\s+meals?|meals?)$/i.test(after)) {
+      return "";
+    }
+    return after;
+  };
+
+  let latestLogText = latestLogIndex >= 0 ? extractAfterLog(messages[latestLogIndex].text) : "";
+  if (!latestLogText && latestLogIndex > 0) {
+    // If user wrote "fine /log the above meals", pick the nearest preceding user meal message
+    for (let j = latestLogIndex - 1; j >= 0; j--) {
+      if (messages[j].role === "user" && !/^\/?verify-macros\b/i.test(messages[j].text.trim())) {
+        latestLogText = messages[j].text.trim();
+        break;
+      }
+    }
+  }
 
   if (!latestLogText && !rawArgs && userId) {
     try {
@@ -579,12 +595,12 @@ async function handleVerifyMacrosV2(
           .eq("user_id", userId)
           .eq("bot_id", "madrix-macros")
           .eq("role", "user")
-          .ilike("text", "/log%")
+          .ilike("text", "%/log%")
           .gt("expires_at", new Date().toISOString())
           .order("created_at", { ascending: false })
           .limit(1);
         if (dbLogs && dbLogs[0]?.text) {
-          latestLogText = String(dbLogs[0].text).trim().replace(/^\/log\b\s*/i, "").trim();
+          latestLogText = extractAfterLog(String(dbLogs[0].text));
         }
       }
     } catch {

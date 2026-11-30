@@ -194,17 +194,31 @@ async function tryHybridMacrosPipeline(
   const showTable = await handleShowMyTableIntent(userText, userId);
   if (showTable.handled) return showTable;
 
-  // Handle /log <meal> prefix (marks message as a meal log for /verify-macros)
+  // Handle /log <meal> OR conversational "/log the above meals" (saves to 24h memory)
   let workingText = userText;
-  const logCmdMatch = workingText.trim().match(/^\/log\b\s*([\s\S]*)$/i);
+  const logCmdMatch = workingText.trim().match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
   if (logCmdMatch) {
-    workingText = logCmdMatch[1].trim();
-    if (!workingText) {
+    const afterLog = logCmdMatch[1].trim();
+    const isReferenceOnly =
+      !afterLog ||
+      /^(?:the\s+)?(?:above(?:\s+meals?)?|this|these|that|it|my\s+meals?|meals?)$/i.test(afterLog);
+    if (isReferenceOnly) {
+      const latestBreakdown = [...messages]
+        .reverse()
+        .find((m) => m.role === "model" && /(?:Total Macros|Daily food macros|\|\s*Food item|\d+\s*Calories)/i.test(m.text));
+      if (latestBreakdown) {
+        return {
+          handled: true,
+          reply: `Logged! Saved that meal breakdown to your 24-hour memory — you can reference it or run \`/verify-macros\` anytime in the next 24h.\n\n${latestBreakdown.text}`,
+          modelUsed: "ts-log-memory",
+        };
+      }
       return {
         handled: true,
-        reply: "Type your meal after `/log`, e.g. `/log 100g oats and 4 whole eggs`.",
+        reply: "Type your meal after `/log`, e.g. `/log 100g oats and 4 whole eggs`, or calculate a meal first then say `/log the above meals`.",
       };
     }
+    workingText = afterLog;
   }
 
   // Handle /outlet <Outlet> <food> before LLM (0 Groq calls)
@@ -556,6 +570,42 @@ export async function runLLMPipeline(params: {
   }
 
   // Stage 1 & 2: Table-driven Groq Primary + Conditional Retry
+  // For madrix-macros, inject latest 24h /log memory from bot_messages if not already in current messages
+  let llmMessages = messages as Msg[];
+  if (bot.id === "madrix-macros" && userId) {
+    const hasLogInChat = llmMessages.some((m) => /(?:^|\s)\/log\b/i.test(m.text));
+    if (!hasLogInChat) {
+      try {
+        const admin = getSupabaseAdmin();
+        if (admin) {
+          const { data: recentLogs } = await admin
+            .from("bot_messages")
+            .select("role, text, created_at")
+            .eq("user_id", userId)
+            .eq("bot_id", "madrix-macros")
+            .gt("expires_at", new Date().toISOString())
+            .order("created_at", { ascending: false })
+            .limit(10);
+          if (recentLogs && recentLogs.length > 0) {
+            const logIdx = recentLogs.findIndex((r) => r.role === "user" && /(?:^|\s)\/log\b/i.test(String(r.text)));
+            if (logIdx >= 0) {
+              const userLog = recentLogs[logIdx];
+              const modelReply = recentLogs
+                .slice(0, logIdx)
+                .reverse()
+                .find((r) => r.role === "model");
+              const memMsgs: Msg[] = [{ role: "user", text: `[24h Saved Meal Log] ${userLog.text}` }];
+              if (modelReply?.text) memMsgs.push({ role: "model", text: String(modelReply.text) });
+              llmMessages = [...memMsgs, ...llmMessages];
+            }
+          }
+        }
+      } catch {
+        // ignore memory fetch error
+      }
+    }
+  }
+
   const groqCfg = GROQ_CONFIG[bot.id];
   if (groqCfg && (process.env[groqCfg.envKeyName] || process.env.GROQ_API_KEY)) {
     if (globalSignal.aborted) return deadlineExceeded();
@@ -565,7 +615,7 @@ export async function runLLMPipeline(params: {
       bot.id === "madrix-macros"
         ? (msgs, key, models, sig) => callGroqMacroChief(msgs, key, models, sig, owner)
         : groqCfg.handler;
-    let groqRes = await safeGroq(groqHandler, messages as Msg[], getCallSignal(globalSignal));
+    let groqRes = await safeGroq(groqHandler, llmMessages, getCallSignal(globalSignal));
 
     if (groqRes.ok && groqRes.reply?.trim()) {
       return {

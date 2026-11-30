@@ -203,7 +203,9 @@ export function matchInRecords(
   rawQuery: string,
   userAliases?: Record<string, string>
 ): LookupMatch | null {
-  const query = String(rawQuery || "").trim();
+  const query = String(rawQuery || "")
+    .trim()
+    .replace(/^(?:burger\s*king|bk|kfc|domino'?s|burger\s*singh|jatt\s*rolls|the\s*waffle\s*co|belgian\s*waffle\s*co)\s+/i, "");
   const lower = query.toLowerCase();
   if (!lower || records.length === 0) return null;
 

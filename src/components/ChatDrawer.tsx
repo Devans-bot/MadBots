@@ -1272,10 +1272,29 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                     {recording ? "stop" : transcribing ? "graphic_eq" : "mic"}
                   </span>
                 </button>
+                {bot.id === "madrix-macros" && (
+                  <button
+                    type="button"
+                    disabled={busy || loadingSkeleton}
+                    onClick={() => {
+                      if (text.trim()) {
+                        send(`/verify-macros ${text.trim()}`);
+                      } else {
+                        setSelectedSkill("/verify-macros");
+                        textareaRef.current?.focus();
+                      }
+                    }}
+                    title="Calculate & verify macros"
+                    className="h-8 mb-0.5 px-2 rounded-xl bg-zinc-200/80 dark:bg-[#14161c] hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">verified</span>
+                    <span className="hidden sm:inline">verify</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => send()}
-                  disabled={busy || loadingSkeleton || !text.trim()}
+                  disabled={busy || loadingSkeleton || (!text.trim() && selectedSkill !== "/verify-macros")}
                   aria-label="Send message"
                   className="w-9 h-9 mb-0.5 rounded-[14px] disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
                   style={{ backgroundColor: botAccentColor }}

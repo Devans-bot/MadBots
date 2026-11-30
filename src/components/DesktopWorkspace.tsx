@@ -1297,10 +1297,30 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                         </span>
                       </button>
 
+                      {activeAgent.id === "madrix-macros" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            if (text.trim()) {
+                              sendMessage(`/verify-macros ${text.trim()}`);
+                            } else {
+                              setSelectedSkill("/verify-macros");
+                              textareaRef.current?.focus();
+                            }
+                          }}
+                          title="Calculate & verify macros"
+                          className="h-9 px-2.5 rounded-xl bg-zinc-200/80 dark:bg-[#14161c] hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11.5px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">verified</span>
+                          <span>verify-macros</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => sendMessage()}
-                        disabled={busy || !text.trim()}
+                        disabled={busy || (!text.trim() && selectedSkill !== "/verify-macros")}
                         className="w-10 h-10 rounded-xl bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
                       >
                         <span className="material-symbols-outlined text-[20px]">arrow_upward</span>
