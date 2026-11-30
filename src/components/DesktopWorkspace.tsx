@@ -1270,7 +1270,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                             sendMessage();
                           }
                         }}
-                        placeholder={`Ask ${activeAgent.name}...`}
+                        placeholder={activeAgent.id === "madrix-macros" ? "Start..." : `Ask ${activeAgent.name}...`}
                         className={`flex-1 bg-transparent py-2 px-2 text-[14px] focus:outline-none placeholder:text-[#5a5959] resize-none min-h-[38px] max-h-[88px] overflow-y-auto ${isDarkMode ? "text-white" : "text-[#1a1c1c]"
                           }`}
                       />
@@ -1310,10 +1310,10 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                             }
                           }}
                           title="Calculate & verify macros"
-                          className="h-9 px-2.5 rounded-xl bg-zinc-200/80 dark:bg-[#14161c] hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11.5px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                          className="h-8 px-2 rounded-full bg-zinc-200/80 dark:bg-[#14161c] hover:bg-[#0066ff]/15 text-[#0066ff] dark:text-sky-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
                         >
                           <span className="material-symbols-outlined text-[15px]">verified</span>
-                          <span>verify-macros</span>
+                          <span className="hidden md:inline">verify-macros</span>
                         </button>
                       )}
 
@@ -1321,9 +1321,9 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                         type="button"
                         onClick={() => sendMessage()}
                         disabled={busy || (!text.trim() && selectedSkill !== "/verify-macros")}
-                        className="w-10 h-10 rounded-xl bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
+                        className="w-8 h-8 rounded-full bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
                       >
-                        <span className="material-symbols-outlined text-[20px]">arrow_upward</span>
+                        <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
                       </button>
                     </div>
                   </div>

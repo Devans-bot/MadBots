@@ -485,24 +485,49 @@ async function handleSearchSkill(rawArgs: string, signal?: AbortSignal): Promise
   }
 
   try {
-    const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
-      query
-    )}&search_simple=1&action=process&json=1&page_size=3`;
-    const res = await fetch(url, { signal });
-    if (!res.ok) {
-      return { handled: true, reply: `Search failed (${res.status}). Please try again or use \`/Add\`.` };
-    }
+    const headers = { "User-Agent": "MaDbotS/3.0 (madbots.local)" };
+    const timeoutSignal = AbortSignal.timeout(8000);
+    const reqSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-    const data = (await res.json()) as {
-      products?: Array<{
-        product_name?: string;
-        brands?: string;
-        code?: string;
-        nutriments?: Record<string, number | undefined>;
-      }>;
+    const endpoints = [
+      `https://search.openfoodfacts.org/search?q=${encodeURIComponent(query)}&page_size=3&fields=product_name,brands,code,nutriments`,
+      `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
+        query
+      )}&search_simple=1&action=process&json=1&page_size=3`,
+    ];
+
+    type SearchProduct = {
+      product_name?: string;
+      brands?: string;
+      code?: string;
+      nutriments?: Record<string, number | undefined>;
     };
 
-    const products = (data.products || []).slice(0, 3).filter((p) => p.product_name);
+    let products: SearchProduct[] = [];
+    let lastStatus = 503;
+
+    for (const url of endpoints) {
+      const res = await fetch(url, { headers, signal: reqSignal }).catch(() => null);
+      if (!res) continue;
+      lastStatus = res.status;
+      if (!res.ok) continue;
+
+      const data = (await res.json().catch(() => null)) as {
+        hits?: SearchProduct[];
+        products?: SearchProduct[];
+      } | null;
+
+      const rawList = data?.hits || data?.products || [];
+      const valid = rawList.slice(0, 3).filter((p) => p.product_name);
+      if (valid.length > 0) {
+        products = valid;
+        break;
+      }
+    }
+
+    if (products.length === 0 && lastStatus >= 500) {
+      return { handled: true, reply: `Search failed (${lastStatus}). Please try again or use \`/Add\`.` };
+    }
     if (products.length === 0) {
       return {
         handled: true,

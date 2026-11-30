@@ -19,7 +19,7 @@ export function SkillBadge({ skill, onClear }: SkillBadgeProps) {
   return (
     <span
       data-testid="selected-skill-badge"
-      className="inline-flex items-center gap-1 px-2 py-1 mb-0.5 rounded-lg bg-zinc-200/85 dark:bg-[#14161c] border border-zinc-300/70 dark:border-white/10 text-[12px] font-bold shrink-0 select-none"
+      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mb-1 rounded-md bg-zinc-200/85 dark:bg-[#14161c] border border-zinc-300/70 dark:border-white/10 text-[11px] font-bold shrink-0 select-none"
     >
       <span className={colorCls}>{skill}</span>
       <button
@@ -28,7 +28,7 @@ export function SkillBadge({ skill, onClear }: SkillBadgeProps) {
         aria-label={`Remove ${skill} skill`}
         className="text-[var(--ui-muted)] hover:text-[var(--ui-text)] leading-none cursor-pointer flex items-center"
       >
-        <span className="material-symbols-outlined text-[13px]">close</span>
+        <span className="material-symbols-outlined text-[11px]">close</span>
       </button>
     </span>
   );

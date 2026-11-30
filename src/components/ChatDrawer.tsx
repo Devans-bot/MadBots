@@ -1248,7 +1248,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                     }
                   }}
                   disabled={loadingSkeleton}
-                  placeholder={placeholderHint || `Message @${bot.name}`}
+                  placeholder={placeholderHint || (bot.id === "madrix-macros" ? "Start..." : `Message @${bot.name}`)}
                   className="flex-1 min-w-0 bg-transparent border-0 text-[16px] font-normal text-[var(--ui-text)] placeholder-[var(--ui-muted)] focus:outline-none focus:ring-0 px-1 py-1.5 resize-none min-h-[38px] max-h-[88px] disabled:opacity-50 transition-[height] duration-75 overflow-y-auto leading-[24px]"
                   style={{ fontFamily: "var(--font-poppins)" }}
                 />
@@ -1285,10 +1285,9 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                       }
                     }}
                     title="Calculate & verify macros"
-                    className="h-8 mb-0.5 px-2 rounded-xl bg-zinc-200/80 dark:bg-[#14161c] hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                    className="w-8 h-8 mb-1 rounded-full bg-zinc-200/80 dark:bg-[#14161c] hover:bg-[#0066ff]/15 text-[#0066ff] dark:text-sky-400 border border-zinc-300/70 dark:border-white/10 flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40"
                   >
-                    <span className="material-symbols-outlined text-[14px]">verified</span>
-                    <span className="hidden sm:inline">verify</span>
+                    <span className="material-symbols-outlined text-[16px]">verified</span>
                   </button>
                 )}
                 <button
@@ -1296,10 +1295,10 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                   onClick={() => send()}
                   disabled={busy || loadingSkeleton || (!text.trim() && selectedSkill !== "/verify-macros")}
                   aria-label="Send message"
-                  className="w-9 h-9 mb-0.5 rounded-[14px] disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
+                  className="w-8 h-8 mb-1 rounded-full disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
                   style={{ backgroundColor: botAccentColor }}
                 >
-                  <span className="material-symbols-outlined text-[18px]">arrow_upward</span>
+                  <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
                 </button>
               </div>
             </div>
