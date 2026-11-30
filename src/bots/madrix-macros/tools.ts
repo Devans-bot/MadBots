@@ -1,222 +1,336 @@
-import fs from "fs";
-import path from "path";
-import { clearMacroDbCache } from "@/lib/calculateMacros";
+import {
+  calculateMeals,
+  clearMacroDbCache,
+  loadDatabases,
+  parseMealLogDeterministic,
+} from "@/lib/calculateMacros";
+import {
+  getSharedFoodTable,
+  getUserFoodsList,
+  matchInRecords,
+  OUTLET_TABLES,
+  searchSharedTablesForBrandItem,
+  type FoodRecord,
+  type OutletTableName,
+} from "@/lib/foodLookup";
 import { getSupabaseAdmin } from "@/lib/supabase";
 
-const DB_PATH = path.join(process.cwd(), "src/bots/madrix-macros/personal_food_macros.txt");
-const BAK_PATH = path.join(process.cwd(), "src/bots/madrix-macros/personal_food_macros.txt.bak");
+type ToolPropSpec = {
+  type: "string" | "number" | "boolean";
+  description: string;
+  enum?: string[];
+};
 
-export const MACROS_TOOLS = [
+type ToolDef = {
+  name: string;
+  description: string;
+  properties: Record<string, ToolPropSpec>;
+  required: string[];
+};
+
+const TOOL_DEFS: ToolDef[] = [
   {
-    functionDeclarations: [
-      {
-        name: "update_personal_food_db",
-        description:
-          "Updates or adds a food item in personal_food_macros.txt with its nutritional values.",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            foodName: {
-              type: "STRING",
-              description: "Name of the food item (e.g. 'Roasted chana' or 'Aloo sabji')",
-            },
-            basis: {
-              type: "STRING",
-              description: "Measurement basis (e.g. '100 g', '100 ml', '1 egg')",
-            },
-            calories: {
-              type: "NUMBER",
-              description: "Calories in kcal",
-            },
-            protein: {
-              type: "NUMBER",
-              description: "Protein in grams",
-            },
-            notes: {
-              type: "STRING",
-              description: "Optional notes",
-            },
-            summary: {
-              type: "STRING",
-              description: "Brief summary of the addition or update",
-            },
-          },
-          required: ["foodName", "basis", "calories", "protein"],
-        },
+    name: "list_food_database",
+    description:
+      "Lists items from the user's personal database (user_foods), grocery_macros, protein_powders, or outlet menus.",
+    properties: {
+      database: {
+        type: "string",
+        enum: ["user_foods", "grocery_macros", "protein_powders", "outlets", "all"],
+        description: "Which database to list.",
       },
-    ],
+      outlet: {
+        type: "string",
+        description:
+          "Optional outlet table name when database='outlets' (e.g. outlet_kfc, outlet_burger_king, outlet_dominos).",
+      },
+    },
+    required: ["database"],
+  },
+  {
+    name: "search_food_database",
+    description:
+      "Searches user_foods, grocery_macros, protein_powders, and outlet tables for a food or brand item (typo-tolerant). Always call this before adding a branded food so you get exact macros from Supabase.",
+    properties: {
+      query: {
+        type: "string",
+        description: "Food or brand name to search (e.g. 'Nutrabox whey protein', 'Saffola oats', 'MyFitness peanut butter').",
+      },
+      scope: {
+        type: "string",
+        enum: ["all", "user_foods", "grocery_macros", "protein_powders", "outlets"],
+        description: "Optional search scope (defaults to 'all').",
+      },
+    },
+    required: ["query"],
+  },
+  {
+    name: "upsert_personal_food",
+    description:
+      "Adds a new food or updates/replaces an existing food in the user's personal Supabase database (user_foods). Use replace_target when swapping a generic item (e.g. 'Oats' -> 'Saffola Oats').",
+    properties: {
+      display_name: {
+        type: "string",
+        description: "Display name to save in user_foods (e.g. 'Nutrabox 100% Whey Protein').",
+      },
+      replace_target: {
+        type: "string",
+        description: "Optional existing item name in user_foods to replace/update in place (e.g. 'Oats', 'Peanut butter').",
+      },
+      kcal_per_100g: { type: "number", description: "Calories per 100g (or 100ml)." },
+      protein_per_100g: { type: "number", description: "Protein grams per 100g (or 100ml)." },
+      carbs_per_100g: { type: "number", description: "Carbs grams per 100g (optional)." },
+      fat_per_100g: { type: "number", description: "Fat grams per 100g (optional)." },
+      serving_g: { type: "number", description: "Serving/scoop size in grams (optional)." },
+      kcal_per_piece: { type: "number", description: "Calories per piece (for per-piece items like eggs)." },
+      protein_per_piece: { type: "number", description: "Protein grams per piece." },
+      source: {
+        type: "string",
+        enum: ["brand", "skill_add", "label", "user_estimate"],
+        description: "Source tag (default 'brand' if from grocery/protein DB, else 'skill_add').",
+      },
+    },
+    required: ["display_name"],
+  },
+  {
+    name: "delete_personal_food",
+    description: "Removes a food item from the user's personal database (user_foods).",
+    properties: {
+      display_name: {
+        type: "string",
+        description: "Exact or close name of the item in user_foods to remove.",
+      },
+    },
+    required: ["display_name"],
+  },
+  {
+    name: "recalculate_meal_log",
+    description:
+      "Calculates or recalculates a meal log using the user's current Supabase personal database (user_foods), outlets, groceries, and protein powders, applying all zero-protein staple rules.",
+    properties: {
+      meal_text: {
+        type: "string",
+        description: "The meal log text to calculate (e.g. '40gm banana white bread 40gm peanut butter 60gm ...').",
+      },
+    },
+    required: ["meal_text"],
   },
 ];
 
+export const GROQ_MACROS_TOOLS = TOOL_DEFS.map((t) => ({
+  type: "function" as const,
+  function: {
+    name: t.name,
+    description: t.description,
+    parameters: {
+      type: "object",
+      properties: Object.fromEntries(
+        Object.entries(t.properties).map(([k, v]) => [
+          k,
+          { type: v.type, description: v.description, ...(v.enum ? { enum: v.enum } : {}) },
+        ])
+      ),
+      required: t.required,
+    },
+  },
+}));
+
+export const MACROS_TOOLS = [
+  {
+    functionDeclarations: TOOL_DEFS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: {
+        type: "OBJECT",
+        properties: Object.fromEntries(
+          Object.entries(t.properties).map(([k, v]) => [
+            k,
+            {
+              type: v.type.toUpperCase(),
+              description: v.description,
+              ...(v.enum ? { enum: v.enum } : {}),
+            },
+          ])
+        ),
+        required: t.required,
+      },
+    })),
+  },
+];
+
+function serializeRecord(r: FoodRecord) {
+  return {
+    name: r.brand && !r.name.toLowerCase().includes(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name,
+    raw_name: r.name,
+    brand: r.brand ?? null,
+    source_table: r.sourceTable,
+    source_type: r.sourceType,
+    kcal_per_100g: r.kcalPer100g,
+    protein_per_100g: r.proteinPer100g,
+    carbs_per_100g: r.carbsPer100g,
+    fat_per_100g: r.fatPer100g,
+    serving_g: r.servingG,
+    kcal_per_piece: r.kcalPerPiece,
+    protein_per_piece: r.proteinPerPiece,
+  };
+}
+
 export async function handleMacrosToolCall(
   name: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  userId?: string | null
 ): Promise<Record<string, unknown>> {
-  if (name !== "update_personal_food_db") {
-    return { ok: false, success: false, message: `Unknown tool: ${name}`, error: `Unknown tool: ${name}` };
-  }
-
   try {
-    const foodName = String(args.foodName ?? "").trim();
-    const basis = String(args.basis ?? "100 g").trim();
-    const calories = Number(args.calories) || 0;
-    const protein = Number(args.protein) || 0;
-    const notes = String(args.notes ?? "").trim();
-    const summary = String(
-      args.summary ??
-        (foodName
-          ? `Added ${foodName} (${basis}: ${calories} kcal, ${protein} g protein)`
-          : "Updated personal food database")
-    );
+    if (name === "list_food_database") {
+      const database = String(args.database || "user_foods");
+      const result: Record<string, unknown> = { ok: true };
 
-    // 1. Primary Cloud Save: Upsert into Supabase food_macros (works on Vercel + local)
-    let savedToSupabase = false;
-    const supabase = getSupabaseAdmin();
-    if (supabase && foodName) {
-      const basisLower = basis.toLowerCase();
-      let dbBasis = "100g";
-      let servingSize = 100;
-      if (basisLower.includes("ml")) {
-        dbBasis = "100ml";
-        const m = basisLower.match(/[\d.]+/);
-        servingSize = m ? parseFloat(m[0]) : 100;
-      } else if (
-        basisLower.includes("egg") ||
-        basisLower.includes("pkt") ||
-        basisLower.includes("pack") ||
-        basisLower.includes("count") ||
-        basisLower.includes("serving") ||
-        basisLower === "1"
-      ) {
-        dbBasis = "count";
-        servingSize = 1;
-      } else {
-        const m = basisLower.match(/[\d.]+/);
-        servingSize = m ? parseFloat(m[0]) : 100;
-      }
-
-      const { error } = await supabase.from("food_macros").upsert(
-        {
-          name: foodName,
-          name_key: foodName.toLowerCase(),
-          basis: dbBasis,
-          serving_size: servingSize,
-          kcal: calories,
-          protein,
-          source: "Personal DB",
-          notes,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "name_key" }
-      );
-
-      if (!error) {
-        savedToSupabase = true;
-        clearMacroDbCache();
-      } else {
-        console.error("[Tools] Supabase upsert error:", error.message);
-      }
-    }
-
-    // 2. Local File Sync (best-effort; skipped gracefully on read-only Vercel filesystem)
-    let currentContent = "";
-    try {
-      if (fs.existsSync(DB_PATH)) {
-        currentContent = fs.readFileSync(DB_PATH, "utf-8");
-      }
-    } catch {
-      // ignore local read failure if Supabase already saved
-    }
-
-    const writeSafely = (contentToWrite: string): Record<string, unknown> => {
-      try {
-        try {
-          fs.copyFileSync(DB_PATH, BAK_PATH);
-        } catch {
-          // Ignore backup failure
-        }
-        fs.writeFileSync(DB_PATH, contentToWrite, "utf-8");
-        clearMacroDbCache();
-        return { ok: true, success: true, summary };
-      } catch (writeErr) {
-        const code = (writeErr as NodeJS.ErrnoException)?.code;
-        if (savedToSupabase) {
-          return { ok: true, success: true, summary };
-        }
-        if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
-          console.warn(`[Tools] Filesystem is read-only (${code}); skipping write on hosted deployment.`);
-          return {
-            ok: false,
-            success: false,
-            message: "Saving food edits isn't available on the hosted version yet.",
-            error: "Saving food edits isn't available on the hosted version yet.",
-          };
-        }
-        const msg = writeErr instanceof Error ? writeErr.message : "Failed to write database file";
-        console.error("[Tools] Write error on personal_food_macros.txt:", code || msg);
-        return { ok: false, success: false, message: msg, error: msg };
-      }
-    };
-
-    if (foodName) {
-      if (!currentContent) {
-        return savedToSupabase
-          ? { ok: true, success: true, summary }
-          : { ok: false, success: false, message: "Database file not found", error: "Database file not found" };
-      }
-
-      const lines = currentContent.split("\n");
-      const nameRegex = new RegExp(`^${foodName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-
-      const paddedName = foodName.padEnd(27);
-      const paddedBasis = basis.padEnd(12);
-      const paddedCals = String(calories).padEnd(17);
-      const paddedPro = String(protein).padEnd(14);
-      const newRow = `${paddedName}${paddedBasis}${paddedCals}${paddedPro}${notes}`.trimEnd();
-
-      let replaced = false;
-      for (let i = 0; i < lines.length; i++) {
-        if (nameRegex.test(lines[i])) {
-          lines[i] = newRow;
-          replaced = true;
-          break;
-        }
-      }
-
-      if (!replaced) {
-        const insertIdx = lines.findIndex((l) => l.includes("ADDITIONAL SERVING REFERENCES"));
-        if (insertIdx !== -1) {
-          lines.splice(insertIdx - 1, 0, newRow);
+      if (database === "user_foods" || database === "all") {
+        if (!userId) {
+          result.user_foods_error = "User is not signed in.";
         } else {
-          lines.push(newRow);
+          const rows = await getUserFoodsList(userId);
+          result.user_foods = rows.map(serializeRecord);
+          result.user_foods_count = rows.length;
         }
       }
-
-      return writeSafely(lines.join("\n"));
+      if (database === "grocery_macros" || database === "all") {
+        const rows = await getSharedFoodTable("grocery_macros", userId || "shared");
+        result.grocery_macros = rows.map(serializeRecord);
+        result.grocery_macros_count = rows.length;
+      }
+      if (database === "protein_powders" || database === "all") {
+        const rows = await getSharedFoodTable("protein_powders", userId || "shared");
+        result.protein_powders = rows.map(serializeRecord);
+        result.protein_powders_count = rows.length;
+      }
+      if (database === "outlets") {
+        const outletName = String(args.outlet || "outlet_kfc") as OutletTableName;
+        const target = OUTLET_TABLES.includes(outletName) ? outletName : "outlet_kfc";
+        const rows = await getSharedFoodTable(target, userId || "shared");
+        result[target] = rows.map(serializeRecord);
+      }
+      return result;
     }
 
-    const updatedContent = String(args.updatedContent ?? "");
-    if (
-      updatedContent.length > 500 &&
-      updatedContent.includes("PERSONAL MACRO TABLE") &&
-      updatedContent.includes("IMPORTANT TRACKING RULES")
-    ) {
-      return writeSafely(updatedContent);
+    if (name === "search_food_database") {
+      const query = String(args.query || "").trim();
+      const scope = String(args.scope || "all");
+      if (!query) return { ok: false, error: "Empty search query." };
+
+      const matches: Array<ReturnType<typeof serializeRecord>> = [];
+      if ((scope === "all" || scope === "user_foods") && userId) {
+        const userRows = await getUserFoodsList(userId);
+        const hit = matchInRecords(userRows, query);
+        if (hit) matches.push(serializeRecord(hit.entry));
+      }
+
+      if (scope === "grocery_macros" || scope === "protein_powders") {
+        const rows = await getSharedFoodTable(scope, userId || "shared");
+        const hit = matchInRecords(rows, query);
+        if (hit) matches.push(serializeRecord(hit.entry));
+      } else if (scope === "all" || scope === "outlets") {
+        const sharedHit = await searchSharedTablesForBrandItem(query, userId || "shared");
+        if (sharedHit) matches.push(serializeRecord(sharedHit));
+      }
+
+      return { ok: true, query, matches };
     }
 
-    return {
-      ok: false,
-      success: false,
-      message: "Invalid or truncated database update payload. Preserved existing database.",
-      error: "Invalid or truncated database update payload. Preserved existing database.",
-    };
+    if (name === "upsert_personal_food") {
+      if (!userId) {
+        return { ok: false, error: "User must be signed in to modify their personal database." };
+      }
+      const admin = getSupabaseAdmin();
+      if (!admin) return { ok: false, error: "Database unavailable." };
+
+      const displayName = String(args.display_name || "").trim();
+      if (!displayName) return { ok: false, error: "display_name is required." };
+
+      const replaceTarget = args.replace_target ? String(args.replace_target).trim() : null;
+      const currentRows = await getUserFoodsList(userId);
+      const existingByTarget = replaceTarget ? matchInRecords(currentRows, replaceTarget)?.entry : null;
+      const existingByName = matchInRecords(currentRows, displayName)?.entry;
+      const rowToUpdate = existingByTarget || (existingByName?.name.toLowerCase() === displayName.toLowerCase() ? existingByName : null);
+
+      const numOrNull = (v: unknown) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+
+      const payload = {
+        user_id: userId,
+        display_name: displayName,
+        kcal_per_100g: numOrNull(args.kcal_per_100g),
+        protein_per_100g: numOrNull(args.protein_per_100g),
+        carbs_per_100g: numOrNull(args.carbs_per_100g),
+        fat_per_100g: numOrNull(args.fat_per_100g),
+        serving_g: numOrNull(args.serving_g),
+        serving_ml: null,
+        kcal_per_piece: numOrNull(args.kcal_per_piece),
+        protein_per_piece: numOrNull(args.protein_per_piece),
+        source: String(args.source || "brand"),
+        count_staple_protein: false,
+        updated_at: new Date().toISOString(),
+      };
+
+      const { error } = rowToUpdate?.id
+        ? await admin.from("user_foods").update(payload).eq("id", rowToUpdate.id).eq("user_id", userId)
+        : await admin.from("user_foods").upsert(payload, { onConflict: "user_id,display_name" });
+
+      if (error) {
+        return { ok: false, error: error.message };
+      }
+
+      clearMacroDbCache(userId);
+      const updatedDb = await loadDatabases(userId);
+      return {
+        ok: true,
+        replaced: rowToUpdate?.name ?? null,
+        saved: displayName,
+        user_foods_count: updatedDb.size,
+      };
+    }
+
+    if (name === "delete_personal_food") {
+      if (!userId) return { ok: false, error: "User must be signed in." };
+      const admin = getSupabaseAdmin();
+      if (!admin) return { ok: false, error: "Database unavailable." };
+
+      const targetName = String(args.display_name || "").trim();
+      const rows = await getUserFoodsList(userId);
+      const hit = matchInRecords(rows, targetName);
+      if (!hit?.entry.id) return { ok: false, error: `Item '${targetName}' not found in user_foods.` };
+
+      const { error } = await admin
+        .from("user_foods")
+        .delete()
+        .eq("id", hit.entry.id)
+        .eq("user_id", userId);
+      if (error) return { ok: false, error: error.message };
+
+      clearMacroDbCache(userId);
+      return { ok: true, deleted: hit.entry.name };
+    }
+
+    if (name === "recalculate_meal_log") {
+      const mealText = String(args.meal_text || "").trim();
+      if (!mealText) return { ok: false, error: "meal_text is required." };
+
+      const parsed = parseMealLogDeterministic(mealText);
+      if (!parsed) return { ok: false, error: "Could not parse meal_text." };
+
+      if (userId) clearMacroDbCache(userId);
+      const { markdown, items, unmatched } = await calculateMeals(parsed, userId, {
+        enableAutoSearch: true,
+      });
+      return {
+        ok: true,
+        markdown,
+        items_count: items.length,
+        unmatched: unmatched.map((u) => u.name),
+      };
+    }
+
+    return { ok: false, error: `Unknown tool: ${name}` };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to update database file";
-    return {
-      ok: false,
-      success: false,
-      message: msg,
-      error: msg,
-    };
+    return { ok: false, error: err instanceof Error ? err.message : "Tool execution failed" };
   }
 }

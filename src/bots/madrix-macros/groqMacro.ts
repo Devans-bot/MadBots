@@ -1,5 +1,5 @@
-import { getMacrosPrompt, getCompactMacrosPrompt } from "./prompt";
-import { handleMacrosToolCall } from "./tools";
+import { getCompactMacrosPrompt } from "./prompt";
+import { GROQ_MACROS_TOOLS, handleMacrosToolCall } from "./tools";
 import { cleanReply } from "@/lib/formatReply";
 import { callGroqGuarded } from "@/lib/groqGuard";
 
@@ -24,54 +24,11 @@ export interface GroqApiMessage {
   }>;
 }
 
-export const GROQ_MACROS_TOOLS = [
-  {
-    type: "function" as const,
-    function: {
-      name: "update_personal_food_db",
-      description:
-        "Updates or adds a food item in personal_food_macros.txt with its nutritional values. Automatically preserves existing entries and tracking conventions.",
-      parameters: {
-        type: "object",
-        properties: {
-          foodName: {
-            type: "string",
-            description: "Name of the food item (e.g. 'Roasted chana' or 'Aloo sabji')",
-          },
-          basis: {
-            type: "string",
-            description: "Measurement basis (e.g. '100 g', '100 ml', '1 egg', '1 roti')",
-          },
-          calories: {
-            type: "number",
-            description: "Calories in kcal",
-          },
-          protein: {
-            type: "number",
-            description: "Protein in grams",
-          },
-          notes: {
-            type: "string",
-            description: "Optional notes or tracking specifics",
-          },
-          summary: {
-            type: "string",
-            description: "Brief summary of the addition or update",
-          },
-        },
-        required: ["foodName", "basis", "calories", "protein"],
-      },
-    },
-  },
-];
-
 const DEFAULT_MODELS = [
   process.env.GROQ_MODEL_MACROS || "qwen/qwen3.8-27b",
   "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
 ];
-
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 async function callGroqCompletion(
   model: string,
@@ -86,8 +43,8 @@ async function callGroqCompletion(
     body: {
       messages,
       tools: tools && tools.length > 0 ? tools : undefined,
-      temperature: 0.6,
-      max_tokens: 1024,
+      temperature: 0.4,
+      max_tokens: 2048,
     },
     signal,
   });
@@ -103,8 +60,9 @@ export async function callGroqMacroChief(
   overrideApiKey?: string,
   customModels?: string[],
   signal?: AbortSignal,
-  isOwner = false,
-  dbContext?: string
+  _isOwner = false,
+  dbContext?: string,
+  userId?: string | null
 ): Promise<{ ok: boolean; status?: number; reply: string; responseTime: string; modelUsed?: string }> {
   const apiKey =
     overrideApiKey ||
@@ -150,79 +108,75 @@ export async function callGroqMacroChief(
       };
     }
 
-    const res = await callGroqCompletion(
-      model,
-      apiKey,
-      conversationMessages,
-      isOwner ? GROQ_MACROS_TOOLS : undefined,
-      signal
-    );
+    const roundMessages: GroqApiMessage[] = [...conversationMessages];
+    let failedThisModel = false;
 
-    if (!res.ok) {
-      lastError = res.error || `HTTP ${res.status}`;
-      lastStatus = res.status;
+    for (let step = 0; step < 6; step++) {
       if (signal?.aborted) break;
-      continue;
-    }
 
-    const choice = res.data?.choices?.[0];
-    const message = choice?.message;
+      const res = await callGroqCompletion(
+        model,
+        apiKey,
+        roundMessages,
+        GROQ_MACROS_TOOLS,
+        signal
+      );
 
-    if (!message) {
-      continue;
-    }
-
-    // Check if the model invoked any tools
-    if (message.tool_calls && message.tool_calls.length > 0) {
-      const toolCall = message.tool_calls[0];
-      let toolArgs: Record<string, unknown> = {};
-      try {
-        toolArgs = JSON.parse(toolCall.function.arguments || "{}");
-      } catch {
-        // failed parse
+      if (!res.ok) {
+        lastError = res.error || `HTTP ${res.status}`;
+        lastStatus = res.status;
+        failedThisModel = true;
+        break;
       }
 
-      // Execute Macro-Chief tool locally / Supabase
-      const toolResult = await handleMacrosToolCall(toolCall.function.name, toolArgs);
+      const message = res.data?.choices?.[0]?.message;
+      if (!message) {
+        failedThisModel = true;
+        break;
+      }
 
-      // Return instant tool completion confirmation directly without sending an immediate
-      // redundant 3,500-token follow-up request that triggers Groq's 7,000 ITPM rate limit
-      if (toolResult && toolResult.success !== false) {
+      if (message.tool_calls && message.tool_calls.length > 0) {
+        roundMessages.push({
+          role: "assistant",
+          content: message.content ?? null,
+          tool_calls: message.tool_calls,
+        });
+
+        for (const tc of message.tool_calls) {
+          let toolArgs: Record<string, unknown> = {};
+          try {
+            toolArgs = JSON.parse(tc.function.arguments || "{}");
+          } catch {
+            // ignore malformed JSON args
+          }
+          const toolResult = await handleMacrosToolCall(tc.function.name, toolArgs, userId);
+          roundMessages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify(toolResult),
+          });
+        }
+        continue;
+      }
+
+      const rawText = message.content || "";
+      const cleaned = cleanReply(rawText);
+      if (cleaned.trim()) {
         const elapsed = Math.round(performance.now() - start);
         const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
         return {
           ok: true,
           status: 200,
-          reply: `Done! ${toolResult.summary || "Database updated successfully."} Existing tracking rules and food entries are preserved.`,
-          responseTime,
-          modelUsed: model,
-        };
-      } else {
-        const elapsed = Math.round(performance.now() - start);
-        const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
-        return {
-          ok: true,
-          status: 200,
-          reply: String(toolResult?.message || toolResult?.error || "Saving food edits isn't available on the hosted version yet."),
+          reply: cleaned,
           responseTime,
           modelUsed: model,
         };
       }
+      break;
     }
 
-    const rawText = message.content || "";
-    const cleaned = cleanReply(rawText);
-    if (cleaned.trim()) {
-      const elapsed = Math.round(performance.now() - start);
-      const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
-      return {
-        ok: true,
-        status: 200,
-        reply: cleaned,
-        responseTime,
-        modelUsed: model,
-      };
-    }
+    if (failedThisModel && signal?.aborted) break;
   }
 
   const elapsed = Math.round(performance.now() - start);

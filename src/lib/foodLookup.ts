@@ -548,8 +548,8 @@ export async function buildFoodDbPromptContext(userId?: string | null): Promise<
 
   const sections: string[] = [
     "## Live Food Database Snapshot (from Supabase)",
-    "You HAVE direct access to these tables below. If the user asks about items in their personal DB, groceries, or protein powders, answer directly using this data.",
-    "STRICT RULE: You CANNOT directly write/insert into Supabase from plain chat. NEVER claim you added, updated, or saved an item to the user's personal database unless a tool actually succeeded — instead tell them to use `/Add` or say `add <brand/food> to my database`.",
+    "You HAVE direct access to these tables below AND live Supabase tools (`list_food_database`, `search_food_database`, `upsert_personal_food`, `delete_personal_food`, `recalculate_meal_log`).",
+    "When the user asks to view, search, add, update, swap, or delete items in their personal database (`user_foods`), groceries (`grocery_macros`), or protein powders (`protein_powders`), or recalculate a meal log after updating their DB, ALWAYS call the appropriate tool(s) first. Never claim you added/updated/deleted a food without actually calling `upsert_personal_food` or `delete_personal_food` and seeing `ok: true`.",
   ];
 
   if (userFoods.length > 0) {

@@ -486,12 +486,6 @@ async function tryHybridMacrosPipeline(
   userId?: string | null,
   onStatus?: (text: string) => void
 ): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
-  const showTable = await handleShowMyTableIntent(userText, userId);
-  if (showTable.handled) return showTable;
-
-  const dbUpdate = await handleNaturalDbUpdateAndRecalculate(userText, messages, userId, signal, onStatus);
-  if (dbUpdate.handled) return dbUpdate;
-
   // Handle /log <meal> OR conversational "/log the above meals" (saves to 24h memory)
   let workingText = userText;
   const logCmdMatch = workingText.trim().match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
@@ -915,7 +909,8 @@ export async function runLLMPipeline(params: {
     const groqModelName = process.env[groqCfg.modelEnvName] || groqCfg.defaultModel;
     const groqHandler: GroqHandlerFn =
       bot.id === "madrix-macros"
-        ? (msgs, key, models, sig) => callGroqMacroChief(msgs, key, models, sig, owner, macrosDbContext)
+        ? (msgs, key, models, sig) =>
+            callGroqMacroChief(msgs, key, models, sig, owner, macrosDbContext, userId)
         : groqCfg.handler;
     let groqRes = await safeGroq(groqHandler, llmMessages, getCallSignal(globalSignal));
 
@@ -970,7 +965,7 @@ export async function runLLMPipeline(params: {
   const supportsThinking = /gemini-2\.5|gemini-3/i.test(model);
   let generationConfig: Record<string, unknown> | undefined =
     lv && supportsThinking ? { thinkingConfig: { thinkingLevel: lv } } : undefined;
-  const tools = bot.id === "madrix-macros" && owner ? MACROS_TOOLS : undefined;
+  const tools = bot.id === "madrix-macros" ? MACROS_TOOLS : undefined;
 
   // Stage 3: Gemini Secondary
   let result = await generateWithFallback(
@@ -1054,27 +1049,33 @@ export async function runLLMPipeline(params: {
   };
 
   let parts = getParts(result.data);
+  let loopContents: Array<Record<string, unknown>> = [...contents];
 
-  const fnCallPart = parts.find((p) => p.functionCall);
-  if (fnCallPart?.functionCall && bot.id === "madrix-macros") {
+  for (let step = 0; step < 6; step++) {
+    const fnCallParts = parts.filter((p) => p.functionCall);
+    if (fnCallParts.length === 0 || bot.id !== "madrix-macros") break;
     if (globalSignal.aborted) return deadlineExceeded();
 
-    let toolResult: Record<string, unknown>;
-    try {
-      toolResult = await handleMacrosToolCall(fnCallPart.functionCall.name, fnCallPart.functionCall.args);
-    } catch (toolErr) {
-      const msg = toolErr instanceof Error ? toolErr.message : "Tool execution failed";
-      console.error("[Pipeline] handleMacrosToolCall threw exception:", msg);
-      toolResult = { ok: false, message: "Saving isn't available on the hosted version." };
+    const responseParts: Array<Record<string, unknown>> = [];
+    for (const part of fnCallParts) {
+      if (!part.functionCall) continue;
+      let toolResult: Record<string, unknown>;
+      try {
+        toolResult = await handleMacrosToolCall(part.functionCall.name, part.functionCall.args, userId);
+      } catch (toolErr) {
+        const msg = toolErr instanceof Error ? toolErr.message : "Tool execution failed";
+        console.error("[Pipeline] handleMacrosToolCall threw exception:", msg);
+        toolResult = { ok: false, error: msg };
+      }
+      responseParts.push({
+        functionResponse: { name: part.functionCall.name, response: toolResult },
+      });
     }
 
-    const followUpContents = [
-      ...contents,
+    loopContents = [
+      ...loopContents,
       { role: "model", parts },
-      {
-        role: "user",
-        parts: [{ functionResponse: { name: fnCallPart.functionCall.name, response: toolResult } }],
-      },
+      { role: "user", parts: responseParts },
     ];
 
     result = await generateWithFallback(
@@ -1082,7 +1083,7 @@ export async function runLLMPipeline(params: {
       key,
       {
         systemInstruction,
-        contents: followUpContents,
+        contents: loopContents,
         ...(generationConfig ? { generationConfig } : {}),
         tools,
       },
