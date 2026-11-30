@@ -290,9 +290,11 @@ async function extractNaturalDbUpdates(
     }
   }
 
-  // Regex fallback for "update database with X and Y to Z change A to B"
+  // Regex fallback for "update database with X and Y to Z change A to B" or "add X in it"
   const cleaned = userText
-    .replace(/\b(?:update|modify|edit|change)\s+(?:my\s+)?(?:personal\s+)?(?:food\s+)?(?:database|db)\s+(?:with|to|:)?/gi, "")
+    .replace(/\b(?:update|modify|edit|change|add|save|put|include)\s+(?:my\s+)?(?:personal\s+)?(?:food\s+)?(?:database|db|food\s+table|list)\s*(?:with|to|:)?/gi, "")
+    .replace(/^\s*(?:add|save|put|include)\s+/i, "")
+    .replace(/\s+(?:in|to)\s+(?:it|my\s+(?:database|db|list|food\s+table))\s*$/i, "")
     .trim();
   const clauses = cleaned
     .split(/\s*(?:,|;|\band\b|\bchange\b|\bswap\b|\breplace\b)\s*/i)
@@ -340,8 +342,8 @@ async function handleNaturalDbUpdateAndRecalculate(
   onStatus?: (text: string) => void
 ): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
   const trimmed = userText.trim();
-  const mentionsDb = /\b(database|db|personal\s+data(?:base)?)\b/i.test(trimmed);
-  const hasBrandChangeVerb = /\b(update|change|swap|replace|set)\b/i.test(trimmed);
+  const mentionsDb = /\b(database|db|personal\s+data(?:base)?|food\s+table|my\s+list|in\s+it|to\s+it)\b/i.test(trimmed);
+  const hasBrandChangeVerb = /\b(update|change|swap|replace|set|add|save|put|include)\b/i.test(trimmed);
   const looksLikeQtyEditOnly = /\bto\s+\d+(?:\.\d+)?\s*(?:g|gm|grams?|ml|kg|pc|pcs|piece|pieces|scoop|scoops|cal|kcal)\b/i.test(
     trimmed
   );
