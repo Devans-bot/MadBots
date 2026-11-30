@@ -71,15 +71,14 @@ async function estimateUnknownItemWithGroq(
       apiKey,
       body: {
         temperature: 0,
-        max_tokens: 120,
+        max_tokens: 200,
         include_reasoning: false,
         reasoning_effort: "low",
-        response_format: { type: "json_object" },
         messages: [
           {
             role: "system",
             content:
-              'Estimate realistic calories (kcal) and protein (grams) for the requested food and quantity. Output ONLY JSON: {"kcal":number,"protein":number}.',
+              'Estimate realistic calories (kcal) and protein (grams) for the requested food and quantity. Reply with ONLY valid JSON: {"kcal":number,"protein":number}.',
           },
           { role: "user", content: `${qtyText} of ${item.name}` },
         ],
@@ -88,9 +87,10 @@ async function estimateUnknownItemWithGroq(
     });
 
     if (!res.ok) return null;
-    const raw = res.data?.choices?.[0]?.message?.content;
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { kcal?: unknown; protein?: unknown };
+    const raw = String(res.data?.choices?.[0]?.message?.content || "");
+    const jsonMatch = raw.match(/\{[\s\S]*?\}/);
+    if (!jsonMatch) return null;
+    const parsed = JSON.parse(jsonMatch[0]) as { kcal?: unknown; protein?: unknown };
     const kcal = Number(parsed.kcal);
     const protein = Number(parsed.protein);
     if (!Number.isFinite(kcal) || kcal <= 0 || !Number.isFinite(protein) || protein < 0) {
@@ -166,14 +166,14 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
   const text = String(rawText || "").trim();
   if (!text) return null;
 
-  // Skip sentences, questions, follow-up edit instructions, and commands
+  // Skip sentences, questions, follow-up edit instructions, conversational prefixes, and household volume words
   if (
     text.startsWith("/") ||
     text.includes("?") ||
-    /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where|can you|please|explain|describe|show|list|make it|change|update|increase|decrease|reduce|remove|delete|replace|set|edit|actually|instead|i meant|i mean)\b/i.test(
+    /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where|can you|please|explain|describe|show|list|make it|change|update|increase|decrease|reduce|remove|delete|replace|set|edit|actually|instead|i meant|i mean|calc\w*\s+macros|track|find|give)\b/i.test(
       text
     ) ||
-    /\b(in total|for the day|instead of|from \d+)\b/i.test(text)
+    /\b(in total|for the day|instead of|from \d+|cup|cups|bowl|bowls|glass|glasses|tbsp|tsp|plate|plates)\b/i.test(text)
   ) {
     return null;
   }
@@ -224,11 +224,14 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
 
       const tokenStream = line.split(/\s+/);
       let i = 0;
+      let lineDirection: "leading" | "trailing" | null = null;
 
       while (i < tokenStream.length) {
         // Case A: starts with number (e.g., "15gm white bread", "100g oats", "1 classic zinger burger")
         const leadingNumMatch = tokenStream[i].match(new RegExp(`^(\\d+(?:\\.\\d+)?)(${unitRe})?$`, "i"));
         if (leadingNumMatch) {
+          if (lineDirection === "trailing") return null;
+          lineDirection = "leading";
           const qty = parseFloat(leadingNumMatch[1]);
           let unitToken = leadingNumMatch[2] || "";
           i++;
@@ -251,6 +254,8 @@ export function parseMealLogDeterministic(rawText: string): ParsedMealLog | null
         }
 
         // Case B: <name tokens...> <qty><unit?>
+        if (lineDirection === "leading") return null;
+        lineDirection = "trailing";
         const nameTokens: string[] = [];
         while (i < tokenStream.length && !/^\d+(?:\.\d+)?/.test(tokenStream[i])) {
           nameTokens.push(tokenStream[i]);
