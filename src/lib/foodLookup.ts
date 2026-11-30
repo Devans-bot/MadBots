@@ -175,7 +175,10 @@ export function computeRecordMacros(
     fat = entry.fatPer100g != null && entry.servingG ? qty * entry.servingG * (entry.fatPer100g / 100) : null;
   } else if (unit === "count") {
     // Serving-based items (e.g. outlets store per-100g + serving_g)
-    const servingG = entry.servingG ?? (entry.name.toLowerCase() === "roti" ? 40 : 100);
+    const servingG =
+      entry.name.toLowerCase() === "roti" && (entry.servingG == null || entry.servingG === 100)
+        ? 40
+        : (entry.servingG ?? 100);
     const mult = (qty * servingG) / 100;
     kcal = mult * (entry.kcalPer100g ?? 0);
     protein = mult * (entry.proteinPer100g ?? 0);
