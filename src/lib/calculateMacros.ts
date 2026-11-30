@@ -383,6 +383,9 @@ export async function calculateMeals(
   // First pass: look up every item in user_foods -> outlets -> grocery -> protein_powders
   const pendingAutoSearch: Array<{ meal: number; item: ParsedItem }> = [];
 
+  const calNotes: string[] = [];
+  const summaryBullets: string[] = [];
+
   for (const group of parsed.meals || []) {
     for (const item of group.items || []) {
       if (item.unit === "cal") {
@@ -405,7 +408,8 @@ export async function calculateMeals(
           fat: null,
           note,
         });
-        rows.push(`| ${displayName} | ${Math.round(qty)} cal | ${Math.round(qty)} kcal | 0 g | ${note} |`);
+        rows.push(`| ${displayName} | — | ${Math.round(qty)} | 0g* |`);
+        calNotes.push(`${item.name} counted as ${Math.round(qty)} kcal; protein not included because unspecified.`);
         continue;
       }
 
@@ -437,7 +441,7 @@ export async function calculateMeals(
       const proteinFormatted = Number.isInteger(Number(calc.protein.toFixed(1)))
         ? String(Math.round(calc.protein))
         : calc.protein.toFixed(1);
-      const unitLabel = item.unit === "count" ? "pc" : item.unit;
+      const qtyCell = item.unit === "count" ? String(qty) : `${qty}${item.unit}`;
       const displayName = multiMeal ? `Meal ${group.meal}: ${match.entry.name}` : match.entry.name;
       const note = calc.zeroedProtein
         ? "Protein excluded per rule"
@@ -458,7 +462,10 @@ export async function calculateMeals(
       });
 
       rows.push(
-        `| ${displayName} | ${qty} ${unitLabel} | ${kcalFormatted} kcal | ${proteinFormatted} g | ${note} |`
+        `| ${displayName} | ${qtyCell} | ${kcalFormatted} | ${proteinFormatted}g |`
+      );
+      summaryBullets.push(
+        `- ${displayName}: ${qtyCell}${calc.zeroedProtein ? " (protein excluded)" : ""}`
       );
     }
   }
@@ -496,7 +503,7 @@ export async function calculateMeals(
       const proteinFormatted = Number.isInteger(Number(protein.toFixed(1)))
         ? String(Math.round(protein))
         : protein.toFixed(1);
-      const unitLabel = pending.item.unit === "count" ? "pc" : pending.item.unit;
+      const qtyCell = pending.item.unit === "count" ? String(qty) : `${qty}${pending.item.unit}`;
       const displayName = multiMeal ? `Meal ${pending.meal}: ${candidate.name}` : candidate.name;
       const note = "Web estimate (not verified)";
 
@@ -514,8 +521,9 @@ export async function calculateMeals(
       });
 
       rows.push(
-        `| ${displayName} | ${qty} ${unitLabel} | ${kcalFormatted} kcal | ${proteinFormatted} g | ${note} |`
+        `| ${displayName} | ${qtyCell} | ${kcalFormatted} | ${proteinFormatted}g |`
       );
+      summaryBullets.push(`- ${displayName}: ${qtyCell} (web estimate, not verified)`);
     }
     if (webAddedItems.length > 0) {
       options?.onAutoSearchDone?.();
@@ -541,32 +549,44 @@ export async function calculateMeals(
     return { markdown: "", unmatched: notFoundItems, items, webAddedItems, hasTotal: false };
   }
 
-  const finalKcal = Math.round(totalKcal);
+  const finalKcal = Math.round(totalKcal).toLocaleString("en-US");
   const finalProtein = Number.isInteger(Number(totalProtein.toFixed(1)))
     ? String(Math.round(totalProtein))
     : totalProtein.toFixed(1);
 
-  const lines: string[] = ["### Nutritional Breakdown"];
-  if (fuzzyNotes.length > 0) {
-    lines.push(fuzzyNotes.join(" · "));
-  }
-  lines.push(
-    "| Food Item | Quantity | Calories | Protein | Notes |",
-    "| :--- | :--- | :--- | :--- | :--- |",
-    ...rows
-  );
+  const lines: string[] = [
+    "Bro, here's your complete macro breakdown using your saved personal food values.",
+    "",
+    "**Daily food macros**",
+    "| Food item | Quantity | Calories | Protein |",
+    "| :--- | :--- | :--- | :--- |",
+    ...rows,
+    "",
+  ];
 
   if (notFoundItems.length > 0) {
     lines.push(
-      "",
       "**Not found (excluded from total):** " + notFoundItems.map((u) => u.name).join(", "),
       "",
-      "***Partial total (excludes missing items) :***  ",
-      `${finalKcal} cal,  `,
-      `${finalProtein}gm protein`
+      "**Partial total (excludes missing items)**",
+      `**${finalKcal}** Calories (kcal)`,
+      "",
+      `**${finalProtein}g** Protein`
     );
   } else {
-    lines.push("", "***Macros :***  ", `${finalKcal} cal,  `, `${finalProtein}gm protein`);
+    lines.push(
+      "**Daily total**",
+      `**${finalKcal}** Calories (kcal)`,
+      "",
+      `**${finalProtein}g** Protein`
+    );
+  }
+
+  if (summaryBullets.length > 0 || calNotes.length > 0) {
+    lines.push("", "**Daily summary:**", ...summaryBullets);
+    if (calNotes.length > 0) {
+      lines.push(`*${calNotes.join(" ")}*`);
+    }
   }
 
   if (webAddedItems.length > 0) {
