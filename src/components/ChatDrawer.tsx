@@ -179,7 +179,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     } catch {}
 
     setMsgs(starred);
-    setLoadingSkeleton(starred.length > 0);
+    setLoadingSkeleton(true);
 
     fetch(`/api/chat/history?botId=${encodeURIComponent(bot.id)}`)
       .then((r) => (r.ok ? r.json() : null))

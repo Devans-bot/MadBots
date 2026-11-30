@@ -171,12 +171,14 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
         starred = saved.filter((m: Msg) => m.starred);
       }
     } catch {}
+    let cancelled = false;
     setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: starred }));
     setLoadingHistory(true);
 
     fetch(`/api/chat/history?botId=${encodeURIComponent(selectedAgentId)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
+        if (cancelled) return;
         const serverMsgs: Msg[] = Array.isArray(d?.messages) ? d.messages : [];
         if (serverMsgs.length === 0 && starred.length === 0) return;
         const merged = [...starred];
@@ -190,7 +192,13 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
         setMsgsByAgent((prev) => ({ ...prev, [selectedAgentId]: merged }));
       })
       .catch(() => {})
-      .finally(() => setLoadingHistory(false));
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAgentId]);
 
   // Auto-scroll chat viewport when messages change
@@ -877,7 +885,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
                   {/* Chat Stream Messages Area */}
                   <div ref={viewportRef} className="flex-1 overflow-y-auto p-6 space-y-5 max-w-4xl w-full mx-auto pb-48">
-                    {loadingHistory && activeMessages.length === 0 ? (
+                    {loadingHistory ? (
                       <ChatSkeletonList
                         botId={activeAgent.id}
                         botAvatar={activeAgent.avatar}
