@@ -428,22 +428,17 @@ export async function lookupFoodItem(
   const userHit = matchInRecords(userRows, rawQuery);
   if (userHit) return userHit;
 
-  // 3. Outlet tables in fixed order
-  for (const table of OUTLET_TABLES) {
-    if (table === options?.preferredOutlet) continue;
-    const rows = await fetchSharedTable(userId, table);
+  // 3. Fetch all outlet tables + grocery_macros + protein_powders in parallel, then match in fixed order
+  const sharedOrder: Array<OutletTableName | "grocery_macros" | "protein_powders"> = [
+    ...OUTLET_TABLES.filter((t) => t !== options?.preferredOutlet),
+    "grocery_macros",
+    "protein_powders",
+  ];
+  const allShared = await Promise.all(sharedOrder.map((t) => fetchSharedTable(userId, t)));
+  for (const rows of allShared) {
     const hit = matchInRecords(rows, rawQuery);
     if (hit) return hit;
   }
-
-  // 4. grocery_macros, then protein_powders
-  const groceryRows = await fetchSharedTable(userId, "grocery_macros");
-  const groceryHit = matchInRecords(groceryRows, rawQuery);
-  if (groceryHit) return groceryHit;
-
-  const proteinRows = await fetchSharedTable(userId, "protein_powders");
-  const proteinHit = matchInRecords(proteinRows, rawQuery);
-  if (proteinHit) return proteinHit;
 
   return null;
 }

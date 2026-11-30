@@ -409,7 +409,7 @@ async function tryHybridMacrosPipeline(
 }
 
 function getCallSignal(globalSignal: AbortSignal): AbortSignal {
-  return AbortSignal.any([globalSignal, AbortSignal.timeout(12_000)]);
+  return AbortSignal.any([globalSignal, AbortSignal.timeout(25_000)]);
 }
 
 function isRateLimitError(res: GroqResult): boolean {

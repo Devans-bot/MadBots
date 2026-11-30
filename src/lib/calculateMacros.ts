@@ -315,35 +315,23 @@ export async function searchOpenFoodFactsCached(
 
   try {
     const headers = { "User-Agent": "MaDbotS/3.0 (madbots.local)" };
-    const timeoutSignal = AbortSignal.timeout(8000);
+    const timeoutSignal = AbortSignal.timeout(3500);
     const reqSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
 
-    const endpoints = [
-      `https://search.openfoodfacts.org/search?q=${encodeURIComponent(key)}&page_size=5&fields=product_name,code,nutriments`,
-      `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(
-        key
-      )}&search_simple=1&action=process&json=1&page_size=5`,
-    ];
-
-    for (const url of endpoints) {
-      const res = await fetch(url, { headers, signal: reqSignal }).catch(() => null);
-      if (!res || !res.ok) continue;
-
+    const url = `https://search.openfoodfacts.org/search?q=${encodeURIComponent(
+      key
+    )}&page_size=5&fields=product_name,code,nutriments`;
+    const res = await fetch(url, { headers, signal: reqSignal }).catch(() => null);
+    if (res && res.ok) {
       const data = (await res.json().catch(() => null)) as {
         hits?: Array<{
           product_name?: string;
           code?: string;
           nutriments?: Record<string, number | undefined>;
         }>;
-        products?: Array<{
-          product_name?: string;
-          code?: string;
-          nutriments?: Record<string, number | undefined>;
-        }>;
       } | null;
 
-      const list = data?.hits || data?.products || [];
-      for (const p of list) {
+      for (const p of data?.hits || []) {
         const n = p.nutriments || {};
         const kcal = Number(n["energy-kcal_100g"] ?? n["energy-kcal"]);
         const prot = Number(n["proteins_100g"] ?? n["proteins"]);
