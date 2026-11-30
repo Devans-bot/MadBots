@@ -121,8 +121,11 @@ function LoginForm() {
             className="w-full py-3 rounded-xl bg-[#0066ff] hover:bg-[#0050cb] disabled:opacity-50 text-white font-bold text-[14px] shadow-sm transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
           >
             {loading ? (
-              <span className="inline-flex items-center gap-2 animate-pulse">
-                <span className="material-symbols-outlined text-[17px] animate-spin">progress_activity</span>
+              <span className="inline-flex items-center gap-2">
+                <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" />
+                  <path className="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z" />
+                </svg>
                 <span>Signing in...</span>
               </span>
             ) : (

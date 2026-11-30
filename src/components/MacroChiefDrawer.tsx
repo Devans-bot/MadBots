@@ -25,7 +25,10 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
   const [goalSavedMsg, setGoalSavedMsg] = useState<string | null>(null);
 
   const [chiefMode, setChiefMode] = useState<"default" | "custom">("default");
+  const [dietType, setDietType] = useState("veg");
+  const [allergies, setAllergies] = useState("");
   const [savingMode, setSavingMode] = useState(false);
+  const [modeSavedMsg, setModeSavedMsg] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
@@ -38,6 +41,12 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
         if (g?.proteinGoal != null) setProteinGoal(String(g.proteinGoal));
         if (p?.profile?.mode === "custom" || p?.profile?.mode === "default") {
           setChiefMode(p.profile.mode);
+        }
+        if (typeof p?.profile?.diet_type === "string" && p.profile.diet_type) {
+          setDietType(p.profile.diet_type);
+        }
+        if (typeof p?.profile?.allergies === "string") {
+          setAllergies(p.profile.allergies);
         }
       })
       .catch(() => {});
@@ -65,15 +74,28 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
     }
   };
 
-  const handleModeChange = async (mode: "default" | "custom") => {
+  const saveChiefMode = async (mode: "default" | "custom", extra?: { diet_type?: string; allergies?: string }) => {
     setChiefMode(mode);
     setSavingMode(true);
+    setModeSavedMsg(null);
     try {
-      await fetch("/api/macros/profile", {
+      const r = await fetch("/api/macros/profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({
+          mode,
+          ...(mode === "custom"
+            ? {
+                diet_type: extra?.diet_type ?? dietType,
+                allergies: extra?.allergies ?? allergies,
+              }
+            : {}),
+        }),
       });
+      if (r.ok) {
+        setModeSavedMsg(mode === "custom" ? "Custom Mode active" : "Default Mode active");
+        setTimeout(() => setModeSavedMsg(null), 2000);
+      }
     } finally {
       setSavingMode(false);
     }
@@ -128,8 +150,8 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
                   onClick={() => setLevel("madrix-macros", lv)}
                   className={`py-2 px-2 rounded-xl text-[12px] font-semibold border transition-colors cursor-pointer ${
                     active
-                      ? "bg-[#0066ff] border-[#0066ff] text-white"
-                      : "bg-[var(--ui-sheet)] border-[var(--ui-border)] text-[var(--ui-text)] hover:border-zinc-400"
+                      ? "bg-emerald-600 border-emerald-500 text-white"
+                      : "bg-[var(--ui-sheet)] border-[var(--ui-border)] text-[var(--ui-text)] hover:border-emerald-500/50"
                   }`}
                 >
                   {LEVEL_LABELS[lv]}
@@ -158,7 +180,7 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
                 required
                 value={kcalGoal}
                 onChange={(e) => setKcalGoal(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[13.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-[#0066ff]/40"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[13.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
             </div>
             <div>
@@ -170,23 +192,28 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
                 required
                 value={proteinGoal}
                 onChange={(e) => setProteinGoal(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[13.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-[#0066ff]/40"
+                className="w-full px-3 py-2 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[13.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
               />
             </div>
           </div>
           <button
             type="submit"
             disabled={savingGoal}
-            className="w-full py-2 rounded-xl bg-[#0066ff] hover:bg-[#0052cc] text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
+            className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[12.5px] font-bold cursor-pointer disabled:opacity-50"
           >
             {savingGoal ? "Saving..." : "Save Daily Goal"}
           </button>
         </form>
 
         {/* 3. Chief Mode (Default or Custom) */}
-        <div className="space-y-2">
-          <div className="text-[12px] font-bold uppercase tracking-wider text-[var(--ui-muted)]">
-            Chief Mode
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[12px] font-bold uppercase tracking-wider text-[var(--ui-muted)]">
+              Chief Mode
+            </span>
+            {modeSavedMsg && (
+              <span className="text-[11.5px] font-semibold text-emerald-500">{modeSavedMsg}</span>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-2">
             {(["default", "custom"] as const).map((m) => {
@@ -196,11 +223,11 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
                   key={m}
                   type="button"
                   disabled={savingMode}
-                  onClick={() => handleModeChange(m)}
+                  onClick={() => saveChiefMode(m)}
                   className={`py-2 px-3 rounded-xl text-[12.5px] font-semibold border capitalize transition-colors cursor-pointer ${
                     active
                       ? "bg-emerald-500/15 border-emerald-500 text-emerald-600 dark:text-emerald-400"
-                      : "bg-[var(--ui-sheet)] border-[var(--ui-border)] text-[var(--ui-text)] hover:border-zinc-400"
+                      : "bg-[var(--ui-sheet)] border-[var(--ui-border)] text-[var(--ui-text)] hover:border-emerald-500/50"
                   }`}
                 >
                   {m} Mode
@@ -208,6 +235,43 @@ export function MacroChiefDrawer({ onClose }: MacroChiefDrawerProps) {
               );
             })}
           </div>
+          {chiefMode === "custom" && (
+            <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-[var(--ui-muted)] mb-1">Diet Type</label>
+                  <select
+                    value={dietType}
+                    onChange={(e) => setDietType(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[12.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  >
+                    <option value="veg">Veg</option>
+                    <option value="non-veg">Non-Veg</option>
+                    <option value="eggetarian">Eggetarian</option>
+                    <option value="vegan">Vegan</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-[var(--ui-muted)] mb-1">Allergies / Avoid</label>
+                  <input
+                    type="text"
+                    value={allergies}
+                    onChange={(e) => setAllergies(e.target.value)}
+                    placeholder="e.g. peanuts"
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-sheet)] text-[12.5px] text-[var(--ui-text)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={savingMode}
+                onClick={() => saveChiefMode("custom", { diet_type: dietType, allergies })}
+                className="w-full py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[12px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingMode ? "Saving..." : "Apply Custom Preferences"}
+              </button>
+            </div>
+          )}
         </div>
 
         {/* 4. Clear Chat with Delete Icon */}

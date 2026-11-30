@@ -124,6 +124,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   const [outletSelectedIdx, setOutletSelectedIdx] = useState(0);
   const [outletDismissed, setOutletDismissed] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [verifyActive, setVerifyActive] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const [replyingTo, setReplyingTo] = useState<{ role: "user" | "model"; text: string } | null>(null);
@@ -273,9 +274,14 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
   const sendMessage = async (overrideText?: string, baseMessages?: Msg[], forceVoice = false) => {
     if (!activeAgent) return;
-    const rawCombined =
-      overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
-    const trimmedInput = rawCombined.trim();
+    const baseInput = overrideText ?? text;
+    const withSkill =
+      !overrideText && verifyActive
+        ? `/verify-macros ${baseInput}`.trim()
+        : !overrideText && selectedSkill
+          ? `${selectedSkill} ${baseInput}`.trim()
+          : baseInput.trim();
+    const trimmedInput = withSkill;
     if (!trimmedInput || busy) return;
     const q =
       !overrideText && replyingTo
@@ -288,6 +294,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
     setText("");
     if (!overrideText) {
       setSelectedSkill(null);
+      setVerifyActive(false);
       setReplyingTo(null);
     }
 
@@ -1224,9 +1231,9 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                     <div
                       onClick={() => textareaRef.current?.focus()}
                       className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border border-white/15 shadow-[0_10px_35px_rgba(0,0,0,0.35)] flex flex-col gap-1 transition-all duration-300 ease-out ${
-                        inputFocused || text.trim().length > 0 || Boolean(selectedSkill)
-                          ? "w-[80%]"
-                          : "w-[60%]"
+                        inputFocused || text.trim().length > 0 || Boolean(selectedSkill) || verifyActive
+                          ? "w-[88%]"
+                          : "w-[70%]"
                       }`}
                       style={{ fontFamily: "var(--font-poppins)" }}
                     >
@@ -1254,9 +1261,6 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                         </div>
                       )}
                       <div className="flex items-start gap-1.5 w-full px-2">
-                        {selectedSkill && (
-                          <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
-                        )}
                         <textarea
                           ref={textareaRef}
                           rows={1}
@@ -1343,20 +1347,25 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       </div>
 
                       <div className="flex items-center justify-between gap-2 w-full px-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!text.startsWith("/")) {
-                              setText("/");
-                            }
-                            textareaRef.current?.focus();
-                          }}
-                          className="px-2.5 py-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/12 text-zinc-200 flex items-center gap-1 text-[11.5px] font-medium cursor-pointer transition-colors"
-                        >
-                          <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
-                          <span>Skills</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!text.startsWith("/")) {
+                                setText("/");
+                              }
+                              textareaRef.current?.focus();
+                            }}
+                            className="px-2.5 py-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/12 text-zinc-200 flex items-center gap-1 text-[11.5px] font-medium cursor-pointer transition-colors shrink-0"
+                          >
+                            <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
+                            <span>Skills</span>
+                          </button>
+                          {selectedSkill && (
+                            <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                          )}
+                        </div>
 
                         <div className="flex items-center gap-1.5">
                           {activeAgent.id === "madrix-macros" && (
@@ -1365,18 +1374,17 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               disabled={busy}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (text.trim()) {
-                                  sendMessage(`/verify-macros ${text.trim()}`);
-                                } else {
-                                  setSelectedSkill("/verify-macros");
-                                  textareaRef.current?.focus();
-                                }
+                                setVerifyActive((prev) => !prev);
+                                textareaRef.current?.focus();
                               }}
-                              title="Calculate & verify macros"
-                              className="h-8 px-2 rounded-full bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border border-white/12 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                              title="Toggle Verify Macros"
+                              className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40 ${
+                                verifyActive
+                                  ? "bg-[#0066ff] border-[#0066ff] text-white"
+                                  : "bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border-white/12"
+                              }`}
                             >
-                              <span className="material-symbols-outlined text-[15px]">verified</span>
-                              <span className="hidden md:inline">Verify</span>
+                              <span className="material-symbols-outlined text-[16px]">verified</span>
                             </button>
                           )}
 
@@ -1409,7 +1417,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               e.stopPropagation();
                               sendMessage();
                             }}
-                            disabled={busy || (!text.trim() && selectedSkill !== "/verify-macros")}
+                            disabled={busy || (!text.trim() && !verifyActive && selectedSkill !== "/verify-macros")}
                             className="w-8 h-8 rounded-full bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
                           >
                             <span className="material-symbols-outlined text-[21px]">arrow_upward</span>

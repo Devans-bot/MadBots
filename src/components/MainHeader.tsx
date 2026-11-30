@@ -20,7 +20,7 @@ export function MainHeader({
   return (
     <header
       data-testid="main-header"
-      className={`relative z-20 shrink-0 pt-safe bg-[var(--ui-card)] transition-colors duration-200 ${
+      className={`relative z-20 shrink-0 pt-safe bg-[var(--ui-card)] dark:bg-black transition-colors duration-200 ${
         isChatOpen
           ? "rounded-b-none shadow-none border-b border-[var(--ui-border)]"
           : "rounded-b-[22px] madbots-header-shadow border-b border-[var(--ui-border)]"
@@ -90,6 +90,9 @@ export function MainHeader({
             <img
               src="/icon-512.jpg"
               alt=""
+              loading="eager"
+              fetchPriority="high"
+              decoding="sync"
               className="w-7 h-7 rounded-[7px] object-cover border border-zinc-300 dark:border-zinc-600 shrink-0 shadow-xs"
             />
             <span className="font-black text-[19px] leading-none tracking-tighter text-[#22439E] dark:text-[#5b82e8] font-headline">

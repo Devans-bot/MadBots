@@ -9,7 +9,6 @@ import { ChatSkeletonList } from "./ChatSkeletonList";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { CodeBlock } from "./CodeBlock";
 import { useVoiceChat } from "@/lib/useVoiceChat";
-import { MacroChiefV2Controls } from "./MacroChiefV2Overlay";
 import {
   OutletMenuSuggestionBox,
   OutletSuggestionBox,
@@ -65,6 +64,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   const [outletSelectedIdx, setOutletSelectedIdx] = useState(0);
   const [outletDismissed, setOutletDismissed] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [verifyActive, setVerifyActive] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const [replyingTo, setReplyingTo] = useState<{ role: "user" | "model"; text: string } | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: string; message: string }>>([]);
@@ -312,9 +312,14 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   };
 
   const send = async (overrideText?: string, baseMsgs?: Msg[], forceVoice = false) => {
-    const rawCombined =
-      overrideText ?? (selectedSkill ? `${selectedSkill} ${text}` : text);
-    const trimmedInput = rawCombined.trim();
+    const baseInput = overrideText ?? text;
+    const withSkill =
+      !overrideText && verifyActive
+        ? `/verify-macros ${baseInput}`.trim()
+        : !overrideText && selectedSkill
+          ? `${selectedSkill} ${baseInput}`.trim()
+          : baseInput.trim();
+    const trimmedInput = withSkill;
     if (!trimmedInput || busy) return;
     const q =
       !overrideText && replyingTo
@@ -330,6 +335,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     setText("");
     if (!overrideText) {
       setSelectedSkill(null);
+      setVerifyActive(false);
       setReplyingTo(null);
     }
     setBusy(true);
@@ -543,11 +549,11 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
       data-testid="chat-sheet"
       className="absolute inset-x-0 top-[calc(env(safe-area-inset-top,0px)+45px)] bottom-0 z-30 flex flex-col bg-transparent overflow-visible select-none"
     >
-      {/* Top frame */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-t-[22px] pt-0 px-0 pb-0 max-w-3xl w-full mx-auto border-t-[3px] border-zinc-200 dark:border-zinc-700/80">
+      {/* Top frame matching SettingsDrawer top border */}
+      <div className="flex-1 min-h-0 flex flex-col rounded-t-[30px] pt-[2px] px-[1.5px] pb-0 madbots-chat-neon-frame max-w-3xl w-full mx-auto">
         <section
           aria-label={`Chat with ${bot.name}`}
-          className="flex-1 min-h-0 flex flex-col relative overflow-hidden rounded-t-[19px] bg-white dark:bg-[#1a1b1e] madbots-graph-grid"
+          className="flex-1 min-h-0 flex flex-col relative overflow-hidden rounded-t-[28px] bg-[var(--ui-bg)] madbots-graph-grid"
         >
           {/* Top Draggable Swipe Handle */}
           <div
@@ -555,9 +561,9 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="shrink-0 z-30 pt-0 pb-0.5 touch-none cursor-grab active:cursor-grabbing"
+            className="shrink-0 z-30 pt-0.5 pb-0 touch-none cursor-grab active:cursor-grabbing"
           >
-            {/* Centered Horizontal Swipe Bar + Clear This Chat */}
+            {/* Centered Horizontal Swipe Bar (20% wider, +2px thicker) */}
             <div className="relative flex items-center justify-center px-3">
               <button
                 type="button"
@@ -565,25 +571,10 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 aria-label="Swipe down or click to close chat"
                 className="group w-36 h-3.5 flex items-center justify-center rounded-full focus:outline-none"
               >
-                <span className="w-12 h-1 rounded-full bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-400 transition-colors" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleClearChat();
-                }}
-                onPointerDown={(e) => e.stopPropagation()}
-                className="absolute right-3 text-[10.5px] font-medium text-[var(--ui-muted)] hover:text-red-500 transition-colors cursor-pointer"
-              >
-                Clear this chat
+                <span className="w-[58px] h-[6px] rounded-full bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-400 transition-colors" />
               </button>
             </div>
           </div>
-
-          {bot.id === "madrix-macros" && (
-            <MacroChiefV2Controls onSendMessage={(txt) => setText(txt)} />
-          )}
 
           {/* Scrollable Message Viewport (Discord DM Layout, thin scrollbar) */}
           <div
@@ -1150,11 +1141,11 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 </>
               )}
 
-              {/* Two-level Black Poppins Input Box (60% default -> 80% on tap/type) */}
+              {/* Two-level Black Poppins Input Box (70% default -> 88% on tap/type) */}
               <div
                 onClick={() => textareaRef.current?.focus()}
                 className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border transition-all duration-300 ease-out flex flex-col gap-1 ${
-                  inputFocused || isTypingActive ? "w-[80%]" : "w-[60%]"
+                  inputFocused || isTypingActive || verifyActive ? "w-[88%]" : "w-[70%]"
                 }`}
                 style={{
                   fontFamily: "var(--font-poppins)",
@@ -1192,9 +1183,6 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
 
                 {/* Level 1: Full-width auto-growing input */}
                 <div className="flex items-start gap-1.5 w-full px-2">
-                  {selectedSkill && (
-                    <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
-                  )}
                   <textarea
                     ref={textareaRef}
                     rows={1}
@@ -1292,25 +1280,30 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 />
                 </div>
 
-                {/* Level 2: Left thunder + Skills box | Right Mic, Verify, Send */}
+                {/* Level 2: Left thunder + Skills box (+ active skill badge) | Right Verify, Mic, Send */}
                 <div className="flex items-center justify-between gap-2 w-full px-2 pt-0.5">
-                  <button
-                    type="button"
-                    aria-label="Open skills"
-                    title="Skills"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSkillsOpen((prev) => !prev);
-                    }}
-                    className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 text-[11.5px] font-medium transition-all shrink-0 active:scale-95 cursor-pointer ${
-                      skillsOpen
-                        ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
-                        : "bg-zinc-900 border-white/12 text-zinc-200 hover:bg-zinc-800"
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
-                    <span>Skills</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      aria-label="Open skills"
+                      title="Skills"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSkillsOpen((prev) => !prev);
+                      }}
+                      className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 text-[11.5px] font-medium transition-all shrink-0 active:scale-95 cursor-pointer ${
+                        skillsOpen
+                          ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
+                          : "bg-zinc-900 border-white/12 text-zinc-200 hover:bg-zinc-800"
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
+                      <span>Skills</span>
+                    </button>
+                    {selectedSkill && (
+                      <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                    )}
+                  </div>
 
                   <div className="flex items-center gap-1.5">
                     {bot.id === "madrix-macros" && (
@@ -1319,15 +1312,15 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                         disabled={busy || loadingSkeleton}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (text.trim()) {
-                            send(`/verify-macros ${text.trim()}`);
-                          } else {
-                            setSelectedSkill("/verify-macros");
-                            textareaRef.current?.focus();
-                          }
+                          setVerifyActive((prev) => !prev);
+                          textareaRef.current?.focus();
                         }}
-                        title="Calculate & verify macros"
-                        className="w-8 h-8 rounded-full bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border border-white/12 flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                        title="Toggle Verify Macros"
+                        className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40 ${
+                          verifyActive
+                            ? "bg-[#0066ff] border-[#0066ff] text-white"
+                            : "bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border-white/12"
+                        }`}
                       >
                         <span className="material-symbols-outlined text-[16px]">verified</span>
                       </button>
@@ -1362,7 +1355,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                         e.stopPropagation();
                         send();
                       }}
-                      disabled={busy || loadingSkeleton || (!text.trim() && selectedSkill !== "/verify-macros")}
+                      disabled={busy || loadingSkeleton || (!text.trim() && !verifyActive && selectedSkill !== "/verify-macros")}
                       aria-label="Send message"
                       className="w-8 h-8 rounded-full disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
                       style={{ backgroundColor: botAccentColor }}

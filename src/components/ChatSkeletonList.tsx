@@ -65,72 +65,61 @@ export function ChatSkeletonList({
       </div>
     );
 
+  const pairs = [
+    { userLines: ["w-[88%]", "w-[62%]"], botLines: ["w-[94%]", "w-[80%]", "w-[68%]", "w-[45%]"] },
+    { userLines: ["w-[74%]"], botLines: ["w-[90%]", "w-[82%]", "w-[58%]"] },
+    { userLines: ["w-[84%]", "w-[50%]"], botLines: ["w-[92%]", "w-[76%]", "w-[64%]", "w-[40%]"] },
+    { userLines: ["w-[68%]"], botLines: ["w-[86%]", "w-[70%]"] },
+  ];
+
   return (
     <div
       data-testid="chat-skeleton-list"
       aria-label="Loading chat messages"
       role="status"
-      className="flex flex-col gap-[4px] w-full pb-8 animate-pulse"
+      className="flex flex-col gap-2 w-full min-h-full pb-10 animate-pulse"
     >
-      {/* Divider skeleton */}
       <div className="flex justify-center my-1">
-        <div className="h-4 w-20 rounded-full bg-zinc-200/80 dark:bg-zinc-800" />
+        <div className="h-4 w-24 rounded-full bg-zinc-200/80 dark:bg-zinc-800" />
       </div>
 
-      {/* User message skeleton */}
-      <div className="w-full rounded-r-lg rounded-l-[3px] p-1.5 bg-[#f2f3f5]/85 dark:bg-zinc-500/15 border-l-[3px] border-l-zinc-400 dark:border-l-zinc-500 backdrop-blur-md flex items-start gap-3">
-        {renderUserDp()}
-        <div className="flex-1 space-y-2 pt-0.5">
-          <div className="flex items-center gap-2">
-            <div className="h-3.5 w-12 rounded bg-zinc-300/90 dark:bg-zinc-700" />
-            <div className="h-3 w-12 rounded bg-zinc-200 dark:bg-zinc-700/70" />
+      {pairs.map((pair, pIdx) => (
+        <div key={pIdx} className="flex flex-col gap-2">
+          {/* User message skeleton */}
+          <div className="w-full rounded-r-xl rounded-l-[4px] p-3 bg-[#f2f3f5]/85 dark:bg-zinc-500/15 border-l-[3px] border-l-zinc-400 dark:border-l-zinc-500 backdrop-blur-md flex items-start gap-3">
+            {renderUserDp()}
+            <div className="flex-1 space-y-2.5 pt-0.5">
+              <div className="flex items-center gap-2">
+                <div className="h-3.5 w-14 rounded bg-zinc-300/90 dark:bg-zinc-700" />
+                <div className="h-3 w-12 rounded bg-zinc-200 dark:bg-zinc-700/70" />
+              </div>
+              {pair.userLines.map((w, lIdx) => (
+                <div key={lIdx} className={`h-4 ${w} rounded bg-zinc-300/70 dark:bg-zinc-700/80`} />
+              ))}
+            </div>
           </div>
-          <div className="h-3.5 w-[90%] rounded bg-zinc-300/70 dark:bg-zinc-700/80" />
-          <div className="h-3.5 w-[65%] rounded bg-zinc-300/60 dark:bg-zinc-700/60" />
-        </div>
-      </div>
 
-      {/* Bot message skeleton */}
-      <div className={`w-full rounded-r-lg rounded-l-[3px] p-1.5 flex items-start gap-3 ${botCardBg}`}>
-        {renderBotDp()}
-        <div className="flex-1 space-y-2.5 pt-0.5">
-          <div className="flex items-center gap-2">
-            <div className={`h-3.5 w-24 rounded ${botBarStrong}`} />
-            <div className={`h-3.5 w-10 rounded ${botBarSoft}`} />
-            <div className={`h-3 w-12 rounded ${botBarSoft}`} />
-          </div>
-          <div className="space-y-1.5">
-            <div className={`h-3.5 w-[94%] rounded ${botBarStrong}`} />
-            <div className={`h-3.5 w-[78%] rounded ${botBarSoft}`} />
-            <div className={`h-3.5 w-[60%] rounded ${botBarSoft}`} />
+          {/* Bot message skeleton */}
+          <div className={`w-full rounded-r-xl rounded-l-[4px] p-3 flex items-start gap-3 ${botCardBg}`}>
+            {renderBotDp()}
+            <div className="flex-1 space-y-2.5 pt-0.5">
+              <div className="flex items-center gap-2">
+                <div className={`h-3.5 w-24 rounded ${botBarStrong}`} />
+                <div className={`h-3.5 w-10 rounded ${botBarSoft}`} />
+                <div className={`h-3 w-12 rounded ${botBarSoft}`} />
+              </div>
+              <div className="space-y-2">
+                {pair.botLines.map((w, lIdx) => (
+                  <div
+                    key={lIdx}
+                    className={`h-4 ${w} rounded ${lIdx === 0 ? botBarStrong : botBarSoft}`}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-
-      {/* User follow-up skeleton */}
-      <div className="w-full rounded-r-lg rounded-l-[3px] p-1.5 bg-[#f2f3f5]/85 dark:bg-zinc-500/15 border-l-[3px] border-l-zinc-400 dark:border-l-zinc-500 backdrop-blur-md flex items-start gap-3">
-        {renderUserDp()}
-        <div className="flex-1 space-y-2 pt-0.5">
-          <div className="flex items-center gap-2">
-            <div className="h-3.5 w-12 rounded bg-zinc-300/90 dark:bg-zinc-700" />
-            <div className="h-3 w-12 rounded bg-zinc-200 dark:bg-zinc-700/70" />
-          </div>
-          <div className="h-3.5 w-[72%] rounded bg-zinc-300/70 dark:bg-zinc-700/80" />
-        </div>
-      </div>
-
-      {/* Bot reply skeleton */}
-      <div className={`w-full rounded-r-lg rounded-l-[3px] p-1.5 flex items-start gap-3 ${botCardBg}`}>
-        {renderBotDp()}
-        <div className="flex-1 space-y-2 pt-0.5">
-          <div className="flex items-center gap-2">
-            <div className={`h-3.5 w-20 rounded ${botBarStrong}`} />
-            <div className={`h-3 w-12 rounded ${botBarSoft}`} />
-          </div>
-          <div className={`h-3.5 w-[88%] rounded ${botBarStrong}`} />
-          <div className={`h-3.5 w-[62%] rounded ${botBarSoft}`} />
-        </div>
-      </div>
+      ))}
     </div>
   );
 }
