@@ -9,6 +9,7 @@ import {
   type OutletTableName,
 } from "@/lib/foodLookup";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { callGroqGuarded } from "@/lib/groqGuard";
 
 export interface ParsedItem {
   name: string;
@@ -47,6 +48,61 @@ export interface WebSearchFoodCandidate {
 
 const WEB_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const webSearchCache = new Map<string, { candidate: WebSearchFoodCandidate | null; expiresAt: number }>();
+const aiEstimateCache = new Map<string, { kcal: number; protein: number; expiresAt: number }>();
+
+async function estimateUnknownItemWithGroq(
+  item: ParsedItem,
+  signal?: AbortSignal
+): Promise<{ kcal: number; protein: number } | null> {
+  const apiKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  if (!apiKey) return null;
+
+  const qty = Number(item.qty) || 1;
+  const cacheKey = `${item.name.toLowerCase().trim()}:${qty}:${item.unit}`;
+  const cached = aiEstimateCache.get(cacheKey);
+  if (cached && Date.now() < cached.expiresAt) {
+    return { kcal: cached.kcal, protein: cached.protein };
+  }
+
+  try {
+    const qtyText = item.unit === "count" ? `${qty} piece(s)` : `${qty}${item.unit}`;
+    const res = await callGroqGuarded({
+      model: "openai/gpt-oss-20b",
+      apiKey,
+      body: {
+        temperature: 0,
+        max_tokens: 120,
+        include_reasoning: false,
+        reasoning_effort: "low",
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              'Estimate realistic calories (kcal) and protein (grams) for the requested food and quantity. Output ONLY JSON: {"kcal":number,"protein":number}.',
+          },
+          { role: "user", content: `${qtyText} of ${item.name}` },
+        ],
+      },
+      signal,
+    });
+
+    if (!res.ok) return null;
+    const raw = res.data?.choices?.[0]?.message?.content;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { kcal?: unknown; protein?: unknown };
+    const kcal = Number(parsed.kcal);
+    const protein = Number(parsed.protein);
+    if (!Number.isFinite(kcal) || kcal <= 0 || !Number.isFinite(protein) || protein < 0) {
+      return null;
+    }
+    const out = { kcal: Math.round(kcal), protein: Math.round(protein * 10) / 10 };
+    aiEstimateCache.set(cacheKey, { ...out, expiresAt: Date.now() + WEB_CACHE_TTL_MS });
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 export function isOwnerUser(userId?: string | null): boolean {
   const ownerId = process.env.OWNER_USER_ID?.trim();
@@ -362,6 +418,7 @@ export async function calculateMeals(
   options?: {
     preferredOutlet?: OutletTableName;
     enableAutoSearch?: boolean;
+    enableAiEstimate?: boolean;
     onFoundAny?: () => void;
     onAutoSearchStart?: () => void;
     onAutoSearchDone?: () => void;
@@ -488,6 +545,33 @@ export async function calculateMeals(
       const candidate = await searchOpenFoodFactsCached(pending.item.name, options?.signal);
 
       if (!candidate) {
+        if (options?.enableAiEstimate !== false) {
+          const est = await estimateUnknownItemWithGroq(pending.item, options?.signal);
+          if (est) {
+            const qty = Number(pending.item.qty) || 1;
+            const qtyCell = pending.item.unit === "count" ? String(qty) : `${qty}${pending.item.unit}`;
+            const displayName = multiMeal ? `Meal ${pending.meal}: ${pending.item.name}` : pending.item.name;
+            totalKcal += est.kcal;
+            totalProtein += est.protein;
+            const proteinFormatted = Number.isInteger(Number(est.protein.toFixed(1)))
+              ? String(Math.round(est.protein))
+              : est.protein.toFixed(1);
+            items.push({
+              meal: pending.meal,
+              name: pending.item.name,
+              qty,
+              unit: pending.item.unit,
+              kcal: est.kcal,
+              protein: est.protein,
+              carbs: null,
+              fat: null,
+              note: "AI estimate (assumed)",
+            });
+            rows.push(`| ${displayName} | ${qtyCell} | ${est.kcal} | ${proteinFormatted}g |`);
+            calNotes.push(`${pending.item.name}: assumed ~${est.kcal} kcal, ${proteinFormatted}g protein (not in DB).`);
+            continue;
+          }
+        }
         notFoundItems.push(pending.item);
         continue;
       }
