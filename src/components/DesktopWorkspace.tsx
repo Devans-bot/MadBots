@@ -125,6 +125,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
   const [outletDismissed, setOutletDismissed] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [openMenuIdx, setOpenMenuIdx] = useState<number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -1196,21 +1197,29 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                     )}
 
                     <div
-                      className={`relative backdrop-blur-xl p-2 rounded-2xl shadow-[0_10px_35px_rgba(0,0,0,0.08),0_1px_3px_rgba(0,0,0,0.05)] ring-1 flex items-end gap-2 ${isDarkMode ? "bg-[#1c1f24]/95 ring-[#2a3040]" : "bg-white/95 ring-[#e2e2e2]/60"
-                        }`}
+                      onClick={() => textareaRef.current?.focus()}
+                      className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border border-white/15 shadow-[0_10px_35px_rgba(0,0,0,0.35)] flex flex-col gap-1 transition-all duration-300 ease-out ${
+                        inputFocused || text.trim().length > 0 || Boolean(selectedSkill)
+                          ? "w-[80%]"
+                          : "w-[60%]"
+                      }`}
+                      style={{ fontFamily: "var(--font-poppins)" }}
                     >
-                      {selectedSkill && (
-                        <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
-                      )}
-                      <textarea
-                        ref={textareaRef}
-                        rows={1}
-                        value={text}
-                        onChange={(e) => {
-                          setText(e.target.value);
-                          setOutletDismissed(false);
-                          setOutletSelectedIdx(0);
-                        }}
+                      <div className="flex items-start gap-1.5 w-full px-2">
+                        {selectedSkill && (
+                          <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                        )}
+                        <textarea
+                          ref={textareaRef}
+                          rows={1}
+                          value={text}
+                          onFocus={() => setInputFocused(true)}
+                          onBlur={() => setInputFocused(false)}
+                          onChange={(e) => {
+                            setText(e.target.value);
+                            setOutletDismissed(false);
+                            setOutletSelectedIdx(0);
+                          }}
                         onKeyDown={(e) => {
                           if (e.key === "Backspace" && !text && selectedSkill) {
                             e.preventDefault();
@@ -1279,61 +1288,86 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                             sendMessage();
                           }
                         }}
-                        placeholder={activeAgent.id === "madrix-macros" ? "Start..." : `Ask ${activeAgent.name}...`}
-                        className={`flex-1 bg-transparent py-2 px-2 text-[14px] focus:outline-none placeholder:text-[#5a5959] resize-none min-h-[38px] max-h-[88px] overflow-y-auto ${isDarkMode ? "text-white" : "text-[#1a1c1c]"
-                          }`}
+                        placeholder={`Ask @${activeAgent.name.toLowerCase()}...`}
+                        className="flex-1 bg-transparent py-1 text-[14.5px] text-white focus:outline-none placeholder:text-zinc-400 resize-none min-h-[32px] max-h-[120px] overflow-y-auto"
+                        style={{ fontFamily: "var(--font-poppins)" }}
                       />
+                      </div>
 
-                      <button
-                        type="button"
-                        onClick={toggleRecording}
-                        disabled={busy || transcribing}
-                        title={recording ? "Listening... tap to stop" : "Tap to speak"}
-                        className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition-all flex-shrink-0 cursor-pointer disabled:opacity-40 ${recording
-                          ? "bg-red-500 text-white shadow-md ring-4 ring-red-500/30"
-                          : transcribing
-                            ? "bg-amber-500/20 text-amber-500 animate-pulse"
-                            : isDarkMode
-                              ? "hover:bg-[#2a3040] text-zinc-400 hover:text-white"
-                              : "hover:bg-[#f3f4f3] text-[#5a5959] hover:text-[#1a1c1c]"
-                          }`}
-                      >
-                        {recording && (
-                          <span className="absolute inset-0 rounded-xl ring-2 ring-red-500 animate-ping opacity-75 pointer-events-none" />
-                        )}
-                        <span className="material-symbols-outlined text-[20px] relative z-10">
-                          {recording ? "stop" : transcribing ? "graphic_eq" : "mic"}
-                        </span>
-                      </button>
-
-                      {activeAgent.id === "madrix-macros" && (
+                      <div className="flex items-center justify-between gap-2 w-full px-2 pt-0.5">
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            if (text.trim()) {
-                              sendMessage(`/verify-macros ${text.trim()}`);
-                            } else {
-                              setSelectedSkill("/verify-macros");
-                              textareaRef.current?.focus();
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!text.startsWith("/")) {
+                              setText("/");
                             }
+                            textareaRef.current?.focus();
                           }}
-                          title="Calculate & verify macros"
-                          className="h-8 px-2 rounded-full bg-zinc-200/80 dark:bg-[#14161c] hover:bg-[#0066ff]/15 text-[#0066ff] dark:text-sky-400 border border-zinc-300/70 dark:border-white/10 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                          className="px-2.5 py-1 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/12 text-zinc-200 flex items-center gap-1 text-[11.5px] font-medium cursor-pointer transition-colors"
                         >
-                          <span className="material-symbols-outlined text-[15px]">verified</span>
-                          <span className="hidden md:inline">verify-macros</span>
+                          <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
+                          <span>Skills</span>
                         </button>
-                      )}
 
-                      <button
-                        type="button"
-                        onClick={() => sendMessage()}
-                        disabled={busy || (!text.trim() && selectedSkill !== "/verify-macros")}
-                        className="w-8 h-8 rounded-full bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
-                      >
-                        <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
-                      </button>
+                        <div className="flex items-center gap-1.5">
+                          {activeAgent.id === "madrix-macros" && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (text.trim()) {
+                                  sendMessage(`/verify-macros ${text.trim()}`);
+                                } else {
+                                  setSelectedSkill("/verify-macros");
+                                  textareaRef.current?.focus();
+                                }
+                              }}
+                              title="Calculate & verify macros"
+                              className="h-8 px-2 rounded-full bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border border-white/12 flex items-center gap-1 text-[11px] font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">verified</span>
+                              <span className="hidden md:inline">Verify</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleRecording();
+                            }}
+                            disabled={busy || transcribing}
+                            title={recording ? "Listening... tap to stop" : "Tap to speak"}
+                            className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-all flex-shrink-0 cursor-pointer disabled:opacity-40 ${recording
+                              ? "bg-red-500 text-white shadow-md ring-4 ring-red-500/30"
+                              : transcribing
+                                ? "bg-amber-500/20 text-amber-400 animate-pulse"
+                                : "hover:bg-white/10 text-zinc-300 hover:text-white"
+                              }`}
+                          >
+                            {recording && (
+                              <span className="absolute inset-0 rounded-full ring-2 ring-red-500 animate-ping opacity-75 pointer-events-none" />
+                            )}
+                            <span className="material-symbols-outlined text-[18px] relative z-10">
+                              {recording ? "stop" : transcribing ? "graphic_eq" : "mic"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              sendMessage();
+                            }}
+                            disabled={busy || (!text.trim() && selectedSkill !== "/verify-macros")}
+                            className="w-8 h-8 rounded-full bg-[#0050cb] hover:bg-[#0066ff] disabled:opacity-40 text-white flex items-center justify-center shadow-md hover:scale-[1.03] active:scale-95 transition-all flex-shrink-0 cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </>

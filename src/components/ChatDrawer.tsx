@@ -65,6 +65,7 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
   const [outletSelectedIdx, setOutletSelectedIdx] = useState(0);
   const [outletDismissed, setOutletDismissed] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState<string | null>(null);
+  const [inputFocused, setInputFocused] = useState(false);
   const [toasts, setToasts] = useState<Array<{ id: string; message: string }>>([]);
   const [mounted, setMounted] = useState(false);
   const lastTapRef = useRef<{ [idx: number]: number }>({});
@@ -1143,41 +1144,38 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 </>
               )}
 
-              {/* Liquid-Glass Multi-line Input Capsule */}
+              {/* Two-level Black Poppins Input Box (60% default -> 80% on tap/type) */}
               <div
-                className="flex items-end gap-1 w-full overflow-hidden rounded-[24px] bg-white/70 dark:bg-[#1e2028]/70 backdrop-blur-md pl-[2px] pr-1 pb-1 pt-1 border border-zinc-300 dark:border-zinc-600/80 transition-all duration-200"
+                onClick={() => textareaRef.current?.focus()}
+                className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border transition-all duration-300 ease-out flex flex-col gap-1 ${
+                  inputFocused || isTypingActive ? "w-[80%]" : "w-[60%]"
+                }`}
                 style={{
-                  borderColor: isTypingActive ? `${botAccentColor}99` : undefined,
-                  boxShadow: isTypingActive
-                    ? `0 10px 32px -4px ${botAccentColor}35, 0 4px 12px rgba(0, 0, 0, 0.08), inset 0 1px 1px rgba(255, 255, 255, 0.85)`
-                    : "0 10px 32px -4px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.85)",
+                  fontFamily: "var(--font-poppins)",
+                  borderColor: inputFocused || isTypingActive ? `${botAccentColor}99` : "rgba(255,255,255,0.14)",
+                  boxShadow:
+                    inputFocused || isTypingActive
+                      ? `0 10px 32px -4px ${botAccentColor}35, 0 4px 12px rgba(0,0,0,0.45)`
+                      : "0 8px 24px -4px rgba(0,0,0,0.35)",
                 }}
               >
-                <button
-                  type="button"
-                  aria-label="Open skills"
-                  title="Skills"
-                  onClick={() => setSkillsOpen((prev) => !prev)}
-                  className={`w-8 h-8 mb-0.5 rounded-[14px] flex items-center justify-center transition-all shrink-0 active:scale-90 cursor-pointer ${skillsOpen
-                    ? "bg-amber-500/15 text-amber-500"
-                    : "text-[var(--ui-muted)] hover:text-amber-500 hover:bg-black/5 dark:hover:bg-white/10"
-                    }`}
-                >
-                  <span className="material-symbols-outlined text-[20px]">bolt</span>
-                </button>
-                {selectedSkill && (
-                  <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
-                )}
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={text}
-                  onChange={(e) => {
-                    setText(e.target.value);
-                    setOutletDismissed(false);
-                    setOutletSelectedIdx(0);
-                    if (placeholderHint) setPlaceholderHint(null);
-                  }}
+                {/* Level 1: Full-width auto-growing input */}
+                <div className="flex items-start gap-1.5 w-full px-2">
+                  {selectedSkill && (
+                    <SkillBadge skill={selectedSkill} onClear={() => setSelectedSkill(null)} />
+                  )}
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={text}
+                    onFocus={() => setInputFocused(true)}
+                    onBlur={() => setInputFocused(false)}
+                    onChange={(e) => {
+                      setText(e.target.value);
+                      setOutletDismissed(false);
+                      setOutletSelectedIdx(0);
+                      if (placeholderHint) setPlaceholderHint(null);
+                    }}
                   onKeyDown={(e) => {
                     if (e.key === "Backspace" && !text && selectedSkill) {
                       e.preventDefault();
@@ -1257,58 +1255,91 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                     }
                   }}
                   disabled={loadingSkeleton}
-                  placeholder={placeholderHint || (bot.id === "madrix-macros" ? "Start..." : `Message @${bot.name}`)}
-                  className="flex-1 min-w-0 bg-transparent border-0 text-[16px] font-normal text-[var(--ui-text)] placeholder-[var(--ui-muted)] focus:outline-none focus:ring-0 px-1 py-1.5 resize-none min-h-[38px] max-h-[88px] disabled:opacity-50 transition-[height] duration-75 overflow-y-auto leading-[24px]"
+                  placeholder={placeholderHint || `Ask @${bot.name.toLowerCase()}...`}
+                  className="flex-1 min-w-0 bg-transparent border-0 text-[15px] font-normal text-white placeholder:text-zinc-400 focus:outline-none focus:ring-0 py-1 resize-none min-h-[32px] max-h-[120px] disabled:opacity-50 transition-[height] duration-75 overflow-y-auto leading-[22px]"
                   style={{ fontFamily: "var(--font-poppins)" }}
                 />
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  disabled={busy || loadingSkeleton || transcribing}
-                  aria-label={recording ? "Stop voice recording" : "Voice input"}
-                  title={recording ? "Listening... tap to stop" : "Tap to speak"}
-                  className={`relative w-9 h-9 mb-0.5 rounded-[14px] flex items-center justify-center transition-all shrink-0 active:scale-90 cursor-pointer disabled:opacity-40 ${recording
-                    ? "bg-red-500 text-white shadow-sm ring-4 ring-red-500/30"
-                    : transcribing
-                      ? "bg-amber-500/20 text-amber-500 animate-pulse"
-                      : "text-[var(--ui-muted)] hover:text-[var(--ui-text)] hover:bg-black/5 dark:hover:bg-white/10"
-                    }`}
-                >
-                  {recording && (
-                    <span className="absolute inset-0 rounded-[14px] ring-2 ring-red-500 animate-ping opacity-75 pointer-events-none" />
-                  )}
-                  <span className="material-symbols-outlined text-[19px] relative z-10">
-                    {recording ? "stop" : transcribing ? "graphic_eq" : "mic"}
-                  </span>
-                </button>
-                {bot.id === "madrix-macros" && (
+                </div>
+
+                {/* Level 2: Left thunder + Skills box | Right Mic, Verify, Send */}
+                <div className="flex items-center justify-between gap-2 w-full px-2 pt-0.5">
                   <button
                     type="button"
-                    disabled={busy || loadingSkeleton}
-                    onClick={() => {
-                      if (text.trim()) {
-                        send(`/verify-macros ${text.trim()}`);
-                      } else {
-                        setSelectedSkill("/verify-macros");
-                        textareaRef.current?.focus();
-                      }
+                    aria-label="Open skills"
+                    title="Skills"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSkillsOpen((prev) => !prev);
                     }}
-                    title="Calculate & verify macros"
-                    className="w-8 h-8 mb-1 rounded-full bg-zinc-200/80 dark:bg-[#14161c] hover:bg-[#0066ff]/15 text-[#0066ff] dark:text-sky-400 border border-zinc-300/70 dark:border-white/10 flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                    className={`px-2.5 py-1 rounded-xl border flex items-center gap-1 text-[11.5px] font-medium transition-all shrink-0 active:scale-95 cursor-pointer ${
+                      skillsOpen
+                        ? "bg-amber-500/20 border-amber-400/40 text-amber-300"
+                        : "bg-zinc-900 border-white/12 text-zinc-200 hover:bg-zinc-800"
+                    }`}
                   >
-                    <span className="material-symbols-outlined text-[16px]">verified</span>
+                    <span className="material-symbols-outlined text-[15px] text-amber-400">bolt</span>
+                    <span>Skills</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => send()}
-                  disabled={busy || loadingSkeleton || (!text.trim() && selectedSkill !== "/verify-macros")}
-                  aria-label="Send message"
-                  className="w-8 h-8 mb-1 rounded-full disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
-                  style={{ backgroundColor: botAccentColor }}
-                >
-                  <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
-                </button>
+
+                  <div className="flex items-center gap-1.5">
+                    {bot.id === "madrix-macros" && (
+                      <button
+                        type="button"
+                        disabled={busy || loadingSkeleton}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (text.trim()) {
+                            send(`/verify-macros ${text.trim()}`);
+                          } else {
+                            setSelectedSkill("/verify-macros");
+                            textareaRef.current?.focus();
+                          }
+                        }}
+                        title="Calculate & verify macros"
+                        className="w-8 h-8 rounded-full bg-zinc-900 hover:bg-[#0066ff]/20 text-[#38bdf8] border border-white/12 flex items-center justify-center shrink-0 cursor-pointer transition-colors disabled:opacity-40"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">verified</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleRecording();
+                      }}
+                      disabled={busy || loadingSkeleton || transcribing}
+                      aria-label={recording ? "Stop voice recording" : "Voice input"}
+                      title={recording ? "Listening... tap to stop" : "Tap to speak"}
+                      className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 active:scale-90 cursor-pointer disabled:opacity-40 ${
+                        recording
+                          ? "bg-red-500 text-white shadow-sm ring-4 ring-red-500/30"
+                          : transcribing
+                            ? "bg-amber-500/20 text-amber-400 animate-pulse"
+                            : "text-zinc-300 hover:text-white hover:bg-white/10"
+                      }`}
+                    >
+                      {recording && (
+                        <span className="absolute inset-0 rounded-full ring-2 ring-red-500 animate-ping opacity-75 pointer-events-none" />
+                      )}
+                      <span className="material-symbols-outlined text-[18px] relative z-10">
+                        {recording ? "stop" : transcribing ? "graphic_eq" : "mic"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        send();
+                      }}
+                      disabled={busy || loadingSkeleton || (!text.trim() && selectedSkill !== "/verify-macros")}
+                      aria-label="Send message"
+                      className="w-8 h-8 rounded-full disabled:opacity-35 text-white flex items-center justify-center transition-all shrink-0 active:scale-90 shadow-sm cursor-pointer"
+                      style={{ backgroundColor: botAccentColor }}
+                    >
+                      <span className="material-symbols-outlined text-[21px]">arrow_upward</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
