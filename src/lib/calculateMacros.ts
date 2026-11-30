@@ -685,30 +685,8 @@ export async function calculateMeals(
   }
 
   const lines: string[] = [];
-  if (isOutletLookup) {
-    if (notFoundItems.length > 0) {
-      lines.push(
-        `**Partial total (excludes missing items):** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
-        ""
-      );
-    } else {
-      lines.push(`**Total:** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`, "");
-    }
-  } else {
+  if (!isOutletLookup) {
     lines.push(greeting, "");
-    if (notFoundItems.length > 0) {
-      lines.push(
-        `**Partial total (excludes missing items):** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
-        ...(goalLine ? [goalLine] : []),
-        ""
-      );
-    } else {
-      lines.push(
-        `**Total Macros:** **${finalKcal}** Calories (kcal) · **${finalProtein}g** Protein`,
-        ...(goalLine ? [goalLine] : []),
-        ""
-      );
-    }
   }
 
   lines.push(
@@ -717,12 +695,29 @@ export async function calculateMeals(
     ...rows
   );
 
+  const totalTitle =
+    notFoundItems.length > 0
+      ? "Partial total (excludes missing items)"
+      : isOutletLookup
+        ? "Total"
+        : "Total Macros";
+
+  lines.push(
+    "",
+    ":::macro-total",
+    `title: ${totalTitle}`,
+    `calories: ${finalKcal}`,
+    `protein: ${finalProtein}g`,
+    ...(goalLine ? [`goal: ${goalLine}`] : []),
+    ":::"
+  );
+
   if (notFoundItems.length > 0) {
-    lines.push("", "**Not found (excluded from total):** " + notFoundItems.map((u) => u.name).join(", "));
+    lines.push("", "Not found (excluded from total): " + notFoundItems.map((u) => u.name).join(", "));
   }
 
   if (calNotes.length > 0) {
-    lines.push("", `*${calNotes.join(" ")}*`);
+    lines.push("", calNotes.join(" "));
   }
 
   if (webAddedItems.length > 0) {
