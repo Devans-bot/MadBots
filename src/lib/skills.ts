@@ -7,9 +7,11 @@ import {
   clearMacroDbCache,
   ensureUserFoodsSeeded,
   isOwnerUser,
+  loadDatabases,
   parseMealLogDeterministic,
   type ParsedMealLog,
 } from "@/lib/calculateMacros";
+import type { FoodRecord } from "@/lib/foodLookup";
 
 const PERSONAL_DB_PATH = path.join(process.cwd(), "src/bots/madrix-macros/personal_food_macros.txt");
 const BK_DB_PATH = path.join(process.cwd(), "src/bots/madrix-macros/burger_king_selected_macros.txt");
@@ -31,12 +33,10 @@ export type SkillResult = {
 };
 
 export const MACRO_SKILLS = [
-  { command: "/log", hint: "Log a meal so /verify-macros can verify it" },
+  { command: "/Personal", hint: "Show your latest personal food database" },
   { command: "/outlet", hint: "Search a restaurant outlet and its menu items" },
-  { command: "/Add", hint: "Add a food or meal to your database (e.g. /Add whey 25g protein 120 kcal per scoop)" },
-  { command: "/verify-macros", hint: "Recheck the latest /log meal across 4 independent code passes" },
-  { command: "/Update", hint: "Update an existing food or brand item in your database" },
   { command: "/Search", hint: "Search the web for nutrition info (1-3 candidates per 100g)" },
+  { command: "/verify-macros", hint: "Recheck the latest meal across 4 independent code passes" },
 ] as const;
 
 function stripHtmlAndCap(raw: unknown, maxLen = 120): string {
@@ -635,6 +635,19 @@ async function handleVerifyMacrosV2(
     }
   }
 
+  // Fallback: if no /log prefix was used, pick the latest user meal log in chat
+  if (!latestLogText && !rawArgs) {
+    for (let j = messages.length - 1; j >= 0; j--) {
+      if (messages[j].role !== "user") continue;
+      const cand = messages[j].text.trim();
+      if (!cand || /^\/?(?:verify-macros|personal|search|outlet)\b/i.test(cand)) continue;
+      if (parseMealLogDeterministic(cand)) {
+        latestLogText = cand;
+        break;
+      }
+    }
+  }
+
   const targetText = rawArgs || latestLogText;
 
   if (!targetText.trim()) {
@@ -642,7 +655,7 @@ async function handleVerifyMacrosV2(
       handled: true,
       verified: false,
       reply:
-        "No `/log` meal found in this chat. Select `/log`, enter your meal and send it, then run `/verify-macros`.",
+        "No meal found in this chat to verify. Send a meal first, then run `/verify-macros`.",
     };
   }
 
@@ -759,6 +772,48 @@ async function handleVerifyMacrosV2(
   };
 }
 
+async function handlePersonalSkill(userId: string): Promise<SkillResult> {
+  clearMacroDbCache(userId);
+  const db = await loadDatabases(userId);
+  if (db.size === 0) {
+    return {
+      handled: true,
+      reply: "### Your Personal Food Database (0 items)\nCurrently empty. Tell me what foods/brands you eat and I'll add them for you!",
+    };
+  }
+
+  const grouped = new Map<string, FoodRecord[]>();
+  const labelMap: Record<string, string> = {
+    personal_default: "Personal Defaults",
+    brand: "Brand Items",
+    skill_add: "Added by You",
+    label: "Label Edits",
+    user_estimate: "User Estimates",
+    search: "From Web Search (/Search)",
+    common: "Common Foods",
+  };
+
+  for (const entry of db.values()) {
+    const cat = labelMap[entry.sourceType] || entry.sourceType || "Other";
+    if (!grouped.has(cat)) grouped.set(cat, []);
+    grouped.get(cat)!.push(entry);
+  }
+
+  const sections: string[] = [`### Your Personal Food Database (${db.size} items)`];
+  for (const [cat, records] of grouped.entries()) {
+    sections.push("", `**${cat} (${records.length})**`);
+    for (const r of records) {
+      const isPiece = r.kcalPerPiece != null || r.proteinPerPiece != null;
+      const kcal = isPiece ? r.kcalPerPiece ?? 0 : r.kcalPer100g ?? 0;
+      const pro = isPiece ? r.proteinPerPiece ?? 0 : r.proteinPer100g ?? 0;
+      const basis = isPiece ? "per piece" : r.servingG ? `per 100g, srv ${r.servingG}g` : "per 100g";
+      sections.push(`- **${r.name}** — ${kcal} kcal, ${pro}g protein (${basis})`);
+    }
+  }
+
+  return { handled: true, reply: sections.join("\n") };
+}
+
 /**
  * Main slash-skill router executed BEFORE any LLM chat call.
  */
@@ -774,16 +829,10 @@ export async function runSlashSkills(params: {
   const lastUserMsg = [...messages].reverse().find((m) => m.role === "user")?.text.trim() ?? "";
   if (!lastUserMsg) return { handled: false };
 
-  const addMatch = lastUserMsg.match(/^\/add\b([\s\S]*)$/i);
-  if (addMatch) {
-    if (!userId) return { handled: true, reply: "Please sign in to add foods." };
-    return handleAddSkill(addMatch[1].trim(), userId, geminiKey, geminiModels, signal);
-  }
-
-  const updateMatch = lastUserMsg.match(/^\/update\b([\s\S]*)$/i);
-  if (updateMatch) {
-    if (!userId) return { handled: true, reply: "Please sign in to update foods." };
-    return handleUpdateSkill(updateMatch[1].trim(), userId, geminiKey, geminiModels, signal);
+  const personalMatch = lastUserMsg.match(/^\/personal(?:-db)?\b([\s\S]*)$/i);
+  if (personalMatch) {
+    if (!userId) return { handled: true, reply: "Please sign in to view your personal database." };
+    return handlePersonalSkill(userId);
   }
 
   const searchMatch = lastUserMsg.match(/^\/search\b([\s\S]*)$/i);

@@ -538,7 +538,10 @@ function formatCompactRecord(r: FoodRecord): string {
  * Builds a compact live snapshot of user_foods, grocery_macros, and protein_powders
  * for Macro-Chief's system prompt so the model can answer questions about them directly.
  */
-export async function buildFoodDbPromptContext(userId?: string | null): Promise<string> {
+export async function buildFoodDbPromptContext(
+  userId?: string | null,
+  options?: { isNewUserFirstChat?: boolean }
+): Promise<string> {
   const cacheKey = userId || "anon";
   const [userFoods, groceries, powders] = await Promise.all([
     userId ? fetchUserFoods(userId).catch(() => []) : Promise.resolve([]),
@@ -551,6 +554,19 @@ export async function buildFoodDbPromptContext(userId?: string | null): Promise<
     "You HAVE direct access to these tables below AND live Supabase tools (`list_food_database`, `search_food_database`, `upsert_personal_food`, `delete_personal_food`, `recalculate_meal_log`).",
     "When the user asks to view, search, add, update, swap, or delete items in their personal database (`user_foods`), groceries (`grocery_macros`), or protein powders (`protein_powders`), or recalculate a meal log after updating their DB, ALWAYS call the appropriate tool(s) first. Never claim you added/updated/deleted a food without actually calling `upsert_personal_food` or `delete_personal_food` and seeing `ok: true`.",
   ];
+
+  if (options?.isNewUserFirstChat) {
+    sections.push(
+      "\n## New User First-Chat Onboarding (ACTIVE)",
+      "This is the user's VERY FIRST chat and their personal database still only has the 27 default items. Handle this onboarding naturally in conversation:",
+      "1. On their first message (whether 'hi', a greeting, or any other request), politely decline answering that message's request yet and ask: 'Before we start calculating your daily diet macros, shall we prepare your personal database?'",
+      "2. If the user says no / declines, reply: 'Sorry, I need your personal database ready before I can calculate your macros.' and wait until they agree.",
+      "3. Once the user agrees, ask them to enter the food items they consume daily.",
+      "4. When they list their daily foods, if any match grocery or protein items (like peanut butter, oats, milk, ghee, protein/whey, etc.), ask follow-up brand questions (e.g., 'Which brand of oats do you use?', 'Which brand of protein powder do you use?', etc.).",
+      "5. When they reply with brands, call `search_food_database` to find each brand in `grocery_macros` / `protein_powders` and call `upsert_personal_food` to save them into their personal `user_foods` database.",
+      "6. After saving, show their updated personal database chart and add a helpful closing note: tell them to use `/Search` if they want to add any other food item, and `/outlet` to get macros from a specific food outlet."
+    );
+  }
 
   if (userFoods.length > 0) {
     const items = userFoods.slice(0, 80).map(formatCompactRecord).join("; ");

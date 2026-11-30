@@ -1,10 +1,8 @@
 "use client";
 
 const SKILL_COLOR_MAP: Record<string, string> = {
-  "/log": "text-emerald-600 dark:text-emerald-400",
+  "/Personal": "text-emerald-600 dark:text-emerald-400",
   "/outlet": "text-sky-600 dark:text-sky-400",
-  "/Add": "text-blue-600 dark:text-blue-400",
-  "/Update": "text-amber-600 dark:text-amber-400",
   "/Search": "text-purple-600 dark:text-purple-400",
   "/verify-macros": "text-rose-600 dark:text-rose-400",
 };

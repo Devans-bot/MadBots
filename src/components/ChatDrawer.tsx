@@ -940,12 +940,10 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
               {bot.id === "madrix-macros" && !selectedSkill && text.startsWith("/") && !text.includes(" ") && !outletSuggestions.open && (
                 <div className="mb-1 rounded-2xl bg-white/95 dark:bg-[#1e2028]/95 backdrop-blur-xl border border-zinc-200/90 dark:border-white/15 shadow-[0_10px_30px_rgba(0,0,0,0.12)] p-1.5 space-y-0.5">
                   {[
-                    { cmd: "/log", label: "/log", hint: "Log a meal so /verify-macros can verify it" },
+                    { cmd: "/Personal", label: "/Personal", hint: "Show your latest personal food database" },
                     { cmd: "/outlet", label: "/outlet", hint: "Search a restaurant outlet first (KFC, BK...)" },
-                    { cmd: "/Add", label: "/Add", hint: "Add a food or meal to your table" },
-                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 code passes)" },
-                    { cmd: "/Update", label: "/Update", hint: "Update an existing food or brand item" },
                     { cmd: "/Search", label: "/Search", hint: "Search web for nutrition per 100g" },
+                    { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest meal (4 code passes)" },
                   ]
                     .filter((s) => s.label.toLowerCase().startsWith(text.trim().toLowerCase()))
                     .map((s) => (
@@ -953,9 +951,9 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                         key={s.label}
                         type="button"
                         onClick={() => {
-                          if (s.cmd === "/verify-macros") {
+                          if (s.cmd === "/verify-macros" || s.cmd === "/Personal") {
                             setText("");
-                            send("/verify-macros");
+                            send(s.cmd);
                           } else {
                             setSelectedSkill(s.cmd);
                             setText("");
@@ -1021,23 +1019,22 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                       <>
                         <button
                           type="button"
+                          disabled={busy || loadingSkeleton}
                           onClick={() => {
                             setSkillsOpen(false);
-                            setSelectedSkill("/log");
-                            setText("");
-                            textareaRef.current?.focus();
+                            send("/Personal");
                           }}
-                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
+                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer disabled:opacity-40"
                         >
                           <span className="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
-                            <span className="material-symbols-outlined text-[17px]">restaurant</span>
+                            <span className="material-symbols-outlined text-[17px]">table_chart</span>
                           </span>
                           <div className="min-w-0">
                             <div className="text-[12.5px] font-semibold text-[var(--ui-text)] leading-tight">
-                              /log
+                              /Personal
                             </div>
                             <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
-                              Log meal for /verify-macros check
+                              Show your latest personal food database
                             </div>
                           </div>
                         </button>
@@ -1063,52 +1060,6 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                             </div>
                             <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
                               Search a restaurant outlet &amp; menu
-                            </div>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSkillsOpen(false);
-                            setSelectedSkill("/Add");
-                            setText("");
-                            textareaRef.current?.focus();
-                          }}
-                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
-                        >
-                          <span className="w-7 h-7 rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
-                            <span className="material-symbols-outlined text-[17px]">add_circle</span>
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-[12.5px] font-semibold text-[var(--ui-text)] leading-tight">
-                              /Add
-                            </div>
-                            <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
-                              Add a food or meal to your table
-                            </div>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSkillsOpen(false);
-                            setSelectedSkill("/Update");
-                            setText("");
-                            textareaRef.current?.focus();
-                          }}
-                          className="w-full flex items-start gap-2.5 p-2 rounded-xl hover:bg-zinc-100/90 dark:hover:bg-white/10 text-left transition-colors cursor-pointer"
-                        >
-                          <span className="w-7 h-7 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0 mt-0.5">
-                            <span className="material-symbols-outlined text-[17px]">edit</span>
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-[12.5px] font-semibold text-[var(--ui-text)] leading-tight">
-                              /Update
-                            </div>
-                            <div className="text-[10.5px] text-[var(--ui-muted)] leading-snug mt-0.5">
-                              Update an existing food or brand item
                             </div>
                           </div>
                         </button>

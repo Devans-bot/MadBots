@@ -1195,12 +1195,10 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                         }`}
                       >
                         {[
-                          { cmd: "/log", label: "/log", hint: "Log a meal so /verify-macros can verify it" },
+                          { cmd: "/Personal", label: "/Personal", hint: "Show your latest personal food database" },
                           { cmd: "/outlet", label: "/outlet", hint: "Search a restaurant outlet first (KFC, BK...)" },
-                          { cmd: "/Add", label: "/Add", hint: "Add a food or meal to your table" },
-                          { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest /log meal (4 code passes)" },
-                          { cmd: "/Update", label: "/Update", hint: "Update an existing food or brand item" },
                           { cmd: "/Search", label: "/Search", hint: "Search web for nutrition per 100g" },
+                          { cmd: "/verify-macros", label: "/verify-macros", hint: "Recheck latest meal (4 code passes)" },
                         ]
                           .filter((s) => s.label.toLowerCase().startsWith(text.trim().toLowerCase()))
                           .map((s) => (
@@ -1208,9 +1206,9 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                               key={s.label}
                               type="button"
                               onClick={() => {
-                                if (s.cmd === "/verify-macros") {
+                                if (s.cmd === "/verify-macros" || s.cmd === "/Personal") {
                                   setText("");
-                                  sendMessage("/verify-macros");
+                                  sendMessage(s.cmd);
                                 } else {
                                   setSelectedSkill(s.cmd);
                                   setText("");

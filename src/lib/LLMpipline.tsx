@@ -835,8 +835,32 @@ export async function runLLMPipeline(params: {
     }
   }
 
+  let isNewUserFirstChat = false;
+  if (bot.id === "madrix-macros" && userId) {
+    try {
+      const userDb = await loadDatabases(userId);
+      const hasCustomItems = Array.from(userDb.values()).some((r) => r.sourceType !== "personal_default");
+      if (!hasCustomItems) {
+        const admin = getSupabaseAdmin();
+        if (admin) {
+          const { count } = await admin
+            .from("bot_messages")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", userId)
+            .eq("bot_id", "madrix-macros");
+          if ((count ?? 0) <= 12) {
+            isNewUserFirstChat = true;
+          }
+        }
+      }
+    } catch {
+      // ignore onboarding check error
+    }
+  }
+
   // Stage 0.5: Hybrid Fast-Path for Macro-Chief (Code parser -> Groq parser fallback -> foodLookup)
-  if (bot.id === "madrix-macros") {
+  // Skip fast-path on a new user's very first message so the AI runs onboarding first
+  if (bot.id === "madrix-macros" && !(isNewUserFirstChat && (messages as Msg[]).length <= 1)) {
     if (globalSignal.aborted) return deadlineExceeded();
     const lastUserText = [...(messages as Msg[])].reverse().find((m) => m.role === "user")?.text ?? "";
     const hybrid = await tryHybridMacrosPipeline(
@@ -900,7 +924,9 @@ export async function runLLMPipeline(params: {
   }
 
   const macrosDbContext =
-    bot.id === "madrix-macros" ? await buildFoodDbPromptContext(userId).catch(() => "") : "";
+    bot.id === "madrix-macros"
+      ? await buildFoodDbPromptContext(userId, { isNewUserFirstChat }).catch(() => "")
+      : "";
 
   const groqCfg = GROQ_CONFIG[bot.id];
   if (groqCfg && (process.env[groqCfg.envKeyName] || process.env.GROQ_API_KEY)) {
