@@ -266,25 +266,28 @@ async function tryHybridMacrosPipeline(
     }
   }
 
-  // 1. Try deterministic code parser first (0 Groq calls)
+  // 1. Try deterministic code parser first (0 Groq calls) — skip for conversational follow-up edits in an active chat
+  const hasPriorModelReply = messages.some((m) => m.role === "model");
+  const isFollowUpEdit =
+    hasPriorModelReply &&
+    (/^(update|increase|decrease|reduce|remove|delete|replace|set|edit|change|make it|actually|instead|i meant|i mean|add|drop|skip|what if|how about)\b/i.test(
+      effectiveText.trim()
+    ) ||
+      /\b(in total|for the day|instead of|only|to \d+|by \d+)\b/i.test(effectiveText.trim()));
+
+  if (isFollowUpEdit) {
+    return { handled: false };
+  }
+
   let parsed = parseMealLogDeterministic(effectiveText);
   let usedGroqParser = false;
 
   if (!parsed) {
-    // Skip Groq meal parser for non-meal greetings, questions, commands, or follow-up edit instructions
-    const hasPriorModelReply = messages.some((m) => m.role === "model");
-    const isFollowUpEdit =
-      hasPriorModelReply &&
-      (/^(update|increase|decrease|reduce|remove|delete|replace|set|edit|change|make it|actually|instead|i meant|i mean)\b/i.test(
-        effectiveText.trim()
-      ) ||
-        /\b(in total|for the day|instead of|only)\b/i.test(effectiveText.trim()));
-
+    // Skip Groq meal parser for non-meal greetings, questions, or commands
     if (
       !effectiveText.trim() ||
       effectiveText.trim().startsWith("/") ||
       effectiveText.includes("?") ||
-      isFollowUpEdit ||
       /^(hi|hello|hey|thanks|thank you|who|what|why|how|when|where)\b/i.test(effectiveText.trim())
     ) {
       return { handled: false };
@@ -378,11 +381,12 @@ async function tryHybridMacrosPipeline(
     signal,
   });
 
-  if (items.length > 0 || unmatched.length > 0) {
+  // If nothing matched DB or OpenFoodFacts, let the smart AI model estimate & explain assumptions instead of a dead-end "Missing Items" block
+  if (items.length > 0) {
     return {
       handled: true,
       reply: markdown,
-      computedItems: items.length > 0 && unmatched.length === 0 ? items : undefined,
+      computedItems: unmatched.length === 0 ? items : undefined,
       modelUsed: usedGroqParser ? "openai/gpt-oss-20b+ts" : "ts-deterministic",
     };
   }

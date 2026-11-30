@@ -121,10 +121,8 @@ export async function callGroqMacroChief(
 
   const start = performance.now();
   const modelsToTry = Array.from(new Set((customModels || DEFAULT_MODELS).filter(Boolean)));
-  // Scope meal logging to the current message only unless the user asks for a combined total
-  const lastText = String(messages[messages.length - 1]?.text || messages[messages.length - 1]?.content || "");
-  const wantsCombined = /\b(combine|combined|total|all meals|so far|today)\b/i.test(lastText);
-  const slicedMessages = wantsCombined ? messages.slice(-4) : messages.slice(-6);
+  // Keep active open-chat context (last 12 messages) so follow-up meal edits & small talk work naturally
+  const slicedMessages = messages.slice(-12);
 
   const recentText = slicedMessages.map((m) => m.text || m.content || "").join(" ");
   const systemPrompt = getCompactMacrosPrompt(recentText);
