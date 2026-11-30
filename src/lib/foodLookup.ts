@@ -277,14 +277,20 @@ export function matchInRecords(
     }
   }
 
-  // Tight token subset match when unambiguous
+  // Tight token subset match when unambiguous (handles branded names like "MyFitness Chocolate Peanut Butter High Protein")
   if (qTokens.length > 0) {
     const subsetHits = records.filter((r) => {
-      const rTokens = normalizeTokens(r.name);
-      return qTokens.every((qt) => rTokens.includes(qt)) && rTokens.length - qTokens.length <= 2;
+      const fullLabel = r.brand && !r.name.toLowerCase().includes(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
+      const rTokens = normalizeTokens(fullLabel);
+      return qTokens.every((qt) => rTokens.includes(qt)) && rTokens.length - qTokens.length <= 6;
     });
     if (subsetHits.length === 1) {
-      return { entry: subsetHits[0], matchedVia: "token", queryName: query };
+      return {
+        entry: subsetHits[0],
+        matchedVia: "token",
+        queryName: query,
+        displayMatchNote: `${query} -> ${subsetHits[0].name} (matched)`,
+      };
     }
   }
 
@@ -445,4 +451,125 @@ export async function lookupFoodItem(
 
 export async function getUserFoodsList(userId: string): Promise<FoodRecord[]> {
   return fetchUserFoods(userId);
+}
+
+export async function getSharedFoodTable(
+  tableName: OutletTableName | "grocery_macros" | "protein_powders",
+  userId = "shared"
+): Promise<FoodRecord[]> {
+  return fetchSharedTable(userId, tableName);
+}
+
+/**
+ * Typo-tolerant search across grocery_macros, protein_powders, and outlets
+ * for brand/product updates (e.g. "myfitness oeanut butter choclate high protien").
+ */
+export async function searchSharedTablesForBrandItem(
+  rawQuery: string,
+  userId = "shared"
+): Promise<FoodRecord | null> {
+  const query = String(rawQuery || "").trim();
+  if (!query) return null;
+
+  const tables: Array<OutletTableName | "grocery_macros" | "protein_powders"> = [
+    "grocery_macros",
+    "protein_powders",
+    ...OUTLET_TABLES,
+  ];
+  const allGroups = await Promise.all(tables.map((t) => fetchSharedTable(userId, t).catch(() => [])));
+  const allRecords = allGroups.flat();
+  if (allRecords.length === 0) return null;
+
+  const direct = matchInRecords(allRecords, query);
+  if (direct) return direct.entry;
+
+  const qTokens = normalizeTokens(query);
+  const qLower = query.toLowerCase();
+  let bestScore = 0;
+  let bestRecord: FoodRecord | null = null;
+
+  for (const r of allRecords) {
+    const fullLabel =
+      r.brand && !r.name.toLowerCase().includes(r.brand.toLowerCase())
+        ? `${r.brand} ${r.name}`
+        : r.name;
+    const rTokens = normalizeTokens(fullLabel);
+    if (rTokens.length === 0) continue;
+
+    // Fuzzy token overlap: each query token gets best Dice similarity against any record token
+    let tokenScoreSum = 0;
+    for (const qt of qTokens) {
+      let bestTok = 0;
+      for (const rt of rTokens) {
+        if (qt === rt) {
+          bestTok = 1;
+          break;
+        }
+        const sim = diceSimilarity(qt, rt);
+        if (sim > bestTok) bestTok = sim;
+      }
+      if (bestTok >= 0.6) tokenScoreSum += bestTok;
+    }
+
+    const qCoverage = qTokens.length > 0 ? tokenScoreSum / qTokens.length : 0;
+    const rCoverage = rTokens.length > 0 ? tokenScoreSum / Math.max(rTokens.length, qTokens.length) : 0;
+    const wholeDice = diceSimilarity(qLower, fullLabel.toLowerCase());
+    const score = 0.55 * qCoverage + 0.25 * rCoverage + 0.2 * wholeDice;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestRecord = r;
+    }
+  }
+
+  return bestScore >= 0.55 ? bestRecord : null;
+}
+
+function formatCompactRecord(r: FoodRecord): string {
+  const label = r.brand && !r.name.toLowerCase().includes(r.brand.toLowerCase()) ? `${r.brand} ${r.name}` : r.name;
+  if (r.kcalPerPiece != null || r.proteinPerPiece != null) {
+    return `${label} (${r.kcalPerPiece ?? 0}kcal, ${r.proteinPerPiece ?? 0}gP/pc)`;
+  }
+  const basis = r.servingG ? `100g, srv ${r.servingG}g` : "100g";
+  return `${label} (${r.kcalPer100g ?? 0}kcal, ${r.proteinPer100g ?? 0}gP/${basis})`;
+}
+
+/**
+ * Builds a compact live snapshot of user_foods, grocery_macros, and protein_powders
+ * for Macro-Chief's system prompt so the model can answer questions about them directly.
+ */
+export async function buildFoodDbPromptContext(userId?: string | null): Promise<string> {
+  const cacheKey = userId || "anon";
+  const [userFoods, groceries, powders] = await Promise.all([
+    userId ? fetchUserFoods(userId).catch(() => []) : Promise.resolve([]),
+    fetchSharedTable(cacheKey, "grocery_macros").catch(() => []),
+    fetchSharedTable(cacheKey, "protein_powders").catch(() => []),
+  ]);
+
+  const sections: string[] = [
+    "## Live Food Database Snapshot (from Supabase)",
+    "You HAVE direct access to these tables below. If the user asks about items in their personal DB, groceries, or protein powders, answer directly using this data.",
+  ];
+
+  if (userFoods.length > 0) {
+    const items = userFoods.slice(0, 80).map(formatCompactRecord).join("; ");
+    const extra = userFoods.length > 80 ? ` (+${userFoods.length - 80} more)` : "";
+    sections.push(`\n### Personal DB (user_foods, ${userFoods.length} items)\n${items}${extra}`);
+  } else if (userId) {
+    sections.push("\n### Personal DB (user_foods)\nCurrently empty.");
+  }
+
+  if (groceries.length > 0) {
+    const items = groceries.slice(0, 80).map(formatCompactRecord).join("; ");
+    const extra = groceries.length > 80 ? ` (+${groceries.length - 80} more)` : "";
+    sections.push(`\n### Groceries DB (grocery_macros, ${groceries.length} items)\n${items}${extra}`);
+  }
+
+  if (powders.length > 0) {
+    const items = powders.slice(0, 60).map(formatCompactRecord).join("; ");
+    const extra = powders.length > 60 ? ` (+${powders.length - 60} more)` : "";
+    sections.push(`\n### Protein Powders DB (protein_powders, ${powders.length} items)\n${items}${extra}`);
+  }
+
+  return sections.join("\n");
 }

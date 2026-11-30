@@ -15,6 +15,13 @@ import {
   type ParsedMealLog,
 } from "@/lib/calculateMacros";
 import { parseOutletCommand } from "@/lib/outlets";
+import {
+  buildFoodDbPromptContext,
+  getSharedFoodTable,
+  matchInRecords,
+  searchSharedTablesForBrandItem,
+  type FoodRecord,
+} from "@/lib/foodLookup";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { callGroqGuarded } from "@/lib/groqGuard";
 import { MACROS_TOOLS, handleMacrosToolCall } from "@/bots/madrix-macros/tools";
@@ -85,26 +92,34 @@ const GROQ_CONFIG: Record<
 
 const PARSER_SOUL_PATH = path.join(process.cwd(), "src/bots/madrix-macros/macro_parser_soul.md");
 
-async function handleShowMyTableIntent(
-  userText: string,
-  userId?: string | null
-): Promise<{ handled: boolean; reply?: string }> {
-  const isShowTable =
-    /\b(show|list|view|get)\s+(me\s+)?(my\s+)?(food\s+)?(table|foods|db|database)\b/i.test(userText) ||
-    /^my\s+(food\s+)?table$/i.test(userText.trim());
-  if (!isShowTable) return { handled: false };
-  if (!userId) return { handled: true, reply: "Please sign in to view your food table." };
-
-  const db = await loadDatabases(userId);
-  if (db.size === 0) {
-    return {
-      handled: true,
-      reply: "Your food table is currently empty. Use `/Add` or `/Search` to add foods.",
-    };
+function formatFoodListLines(records: FoodRecord[], limit = 60): string[] {
+  const lines = records.slice(0, limit).map((entry) => {
+    const brandPrefix =
+      entry.brand && !entry.name.toLowerCase().includes(entry.brand.toLowerCase())
+        ? `${entry.brand} `
+        : "";
+    const isPiece = entry.kcalPerPiece != null || entry.proteinPerPiece != null;
+    const kcal = isPiece ? entry.kcalPerPiece ?? 0 : entry.kcalPer100g ?? 0;
+    const pro = isPiece ? entry.proteinPerPiece ?? 0 : entry.proteinPer100g ?? 0;
+    const basis = isPiece ? "per piece" : entry.servingG ? `per 100g (srv ${entry.servingG}g)` : "per 100g";
+    return `- **${brandPrefix}${entry.name}** — ${kcal} kcal, ${pro}g protein (${basis})`;
+  });
+  if (records.length > limit) {
+    lines.push(`- ...and ${records.length - limit} more`);
   }
+  return lines;
+}
 
-  const grouped = new Map<string, string[]>();
+function formatPersonalDbSections(db: Map<string, FoodRecord>): string[] {
+  if (db.size === 0) {
+    return [
+      "### Your Personal Food Database (0 items)",
+      "Your personal database is currently empty. Use `/Add` or `/Search` to add foods.",
+    ];
+  }
+  const grouped = new Map<string, FoodRecord[]>();
   const labelMap: Record<string, string> = {
+    personal_default: "Personal Defaults",
     skill_add: "Added by You (/Add)",
     brand: "Brand Items",
     label: "Label Edits",
@@ -112,20 +127,65 @@ async function handleShowMyTableIntent(
     search: "From Web Search (/Search)",
     common: "Common Foods",
   };
-
   for (const entry of db.values()) {
     const cat = labelMap[entry.sourceType] || entry.sourceType || "Other";
     if (!grouped.has(cat)) grouped.set(cat, []);
-    grouped.get(cat)!.push(
-      `- **${entry.name}** — ${entry.kcalPer100g ?? entry.kcalPerPiece ?? 0} kcal, ${entry.proteinPer100g ?? entry.proteinPerPiece ?? 0}g protein`
+    grouped.get(cat)!.push(entry);
+  }
+  const out: string[] = [`### Your Personal Food Database (${db.size} items)`];
+  for (const [cat, records] of grouped.entries()) {
+    out.push("", `**${cat} (${records.length})**`, ...formatFoodListLines(records, 40));
+  }
+  return out;
+}
+
+async function handleShowMyTableIntent(
+  userText: string,
+  userId?: string | null
+): Promise<{ handled: boolean; reply?: string }> {
+  const normalized = userText.trim();
+  const isShowTable =
+    /\b(show|list|view|get|display|what(?:'s| is)\s+in)\s+(me\s+)?(all\s+)?(my\s+|the\s+)?(?:[\w-]+\s+){0,2}(table|foods|db|database|databases|data|datasheet|groceries|grocery|protein\s*powders?)\b/i.test(
+      normalized
+    ) ||
+    /^(?:my\s+)?(food\s+table|personal\s+db|personal\s+database|personal\s+data(?:sheet)?|groceries(?:\s+db|\s+database)?|protein\s*powders?(?:\s+db|\s+database)?)$/i.test(
+      normalized
+    );
+  if (!isShowTable) return { handled: false };
+
+  const wantsGroceries = /\b(grocer(?:y|ies)|grocery_macros)\b/i.test(normalized);
+  const wantsPowders = /\b(protein\s*powders?|protein_powders|whey\s+db)\b/i.test(normalized);
+  const wantsPersonal = /\b(personal|user_foods|my\s+foods?|food\s+table)\b/i.test(normalized);
+  const wantsAll = /\ball\b|\bdatabases\b/i.test(normalized);
+
+  const sections: string[] = [];
+
+  if (wantsGroceries || wantsAll) {
+    const groceries = await getSharedFoodTable("grocery_macros", userId || "shared");
+    sections.push(
+      `### Groceries Database (${groceries.length} items)`,
+      ...(groceries.length > 0 ? formatFoodListLines(groceries) : ["- No items found in `grocery_macros`."])
     );
   }
 
-  const sections: string[] = [`### Your Food Table (${db.size} items)`];
-  for (const [cat, lines] of grouped.entries()) {
-    sections.push("", `**${cat} (${lines.length})**`, ...lines.slice(0, 40));
-    if (lines.length > 40) {
-      sections.push(`- ...and ${lines.length - 40} more`);
+  if (wantsPowders || wantsAll) {
+    const powders = await getSharedFoodTable("protein_powders", userId || "shared");
+    if (sections.length > 0) sections.push("");
+    sections.push(
+      `### Protein Powders Database (${powders.length} items)`,
+      ...(powders.length > 0 ? formatFoodListLines(powders) : ["- No items found in `protein_powders`."])
+    );
+  }
+
+  if (wantsPersonal || wantsAll || (!wantsGroceries && !wantsPowders)) {
+    if (!userId) {
+      if (sections.length === 0) {
+        return { handled: true, reply: "Please sign in to view your personal food database." };
+      }
+    } else {
+      const db = await loadDatabases(userId);
+      if (sections.length > 0) sections.push("");
+      sections.push(...formatPersonalDbSections(db));
     }
   }
 
@@ -184,6 +244,239 @@ async function handlePendingWebSaveConfirmation(
   return { handled: true, reply: "Could not save the item right now. Try `/Add` instead." };
 }
 
+type DbBrandUpdateSpec = { target?: string | null; replacement: string };
+
+async function extractNaturalDbUpdates(
+  userText: string,
+  signal?: AbortSignal
+): Promise<DbBrandUpdateSpec[]> {
+  const groqKey = process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  if (groqKey) {
+    try {
+      const res = await callGroqGuarded({
+        model: process.env.GROQ_MODEL_MACROS || "qwen/qwen3.8-27b",
+        apiKey: groqKey,
+        body: {
+          temperature: 0,
+          max_tokens: 320,
+          messages: [
+            {
+              role: "system",
+              content:
+                'Extract food database brand/item replacements from the user message. Reply ONLY valid JSON: {"updates":[{"target":"base food name or null","replacement":"new branded food name"}]}. Fix obvious typos in food/brand names ONLY if clear, otherwise keep words.',
+            },
+            { role: "user", content: userText },
+          ],
+        },
+        signal,
+      });
+      if (res.ok) {
+        const raw = String(res.data?.choices?.[0]?.message?.content || "");
+        const m = raw.match(/\{[\s\S]*\}/);
+        if (m) {
+          const parsed = JSON.parse(m[0]) as { updates?: Array<{ target?: unknown; replacement?: unknown }> };
+          if (Array.isArray(parsed.updates) && parsed.updates.length > 0) {
+            return parsed.updates
+              .map((u) => ({
+                target: u.target ? String(u.target).trim() : null,
+                replacement: String(u.replacement || "").trim(),
+              }))
+              .filter((u) => u.replacement.length > 0);
+          }
+        }
+      }
+    } catch {
+      // fall through to deterministic regex fallback
+    }
+  }
+
+  // Regex fallback for "update database with X and Y to Z change A to B"
+  const cleaned = userText
+    .replace(/\b(?:update|modify|edit|change)\s+(?:my\s+)?(?:personal\s+)?(?:food\s+)?(?:database|db)\s+(?:with|to|:)?/gi, "")
+    .trim();
+  const clauses = cleaned
+    .split(/\s*(?:,|;|\band\b|\bchange\b|\bswap\b|\breplace\b)\s*/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const out: DbBrandUpdateSpec[] = [];
+  for (const clause of clauses) {
+    const toMatch = clause.match(/^(.+?)\s+(?:to|with|for|->)\s+(.+)$/i);
+    if (toMatch) {
+      out.push({ target: toMatch[1].trim(), replacement: toMatch[2].trim() });
+    } else if (clause.length >= 3) {
+      out.push({ target: null, replacement: clause });
+    }
+  }
+  return out;
+}
+
+function findMatchingUserFoodRow(
+  userFoods: FoodRecord[],
+  target: string | null | undefined,
+  replacementName: string
+): FoodRecord | null {
+  if (target) {
+    const direct = matchInRecords(userFoods, target);
+    if (direct) return direct.entry;
+  }
+  // Try matching any existing user_foods item whose name is contained in replacementName
+  const repLower = replacementName.toLowerCase();
+  const sorted = [...userFoods].sort((a, b) => b.name.length - a.name.length);
+  for (const row of sorted) {
+    const rowLower = row.name.toLowerCase();
+    if (rowLower.length >= 3 && repLower.includes(rowLower)) {
+      return row;
+    }
+  }
+  return null;
+}
+
+async function handleNaturalDbUpdateAndRecalculate(
+  userText: string,
+  messages: Msg[],
+  userId: string | null | undefined,
+  signal: AbortSignal,
+  onStatus?: (text: string) => void
+): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
+  const trimmed = userText.trim();
+  const mentionsDb = /\b(database|db|personal\s+data(?:base)?)\b/i.test(trimmed);
+  const hasBrandChangeVerb = /\b(update|change|swap|replace|set)\b/i.test(trimmed);
+  const looksLikeQtyEditOnly = /\bto\s+\d+(?:\.\d+)?\s*(?:g|gm|grams?|ml|kg|pc|pcs|piece|pieces|scoop|scoops|cal|kcal)\b/i.test(
+    trimmed
+  );
+
+  if (!hasBrandChangeVerb || (!mentionsDb && looksLikeQtyEditOnly)) {
+    return { handled: false };
+  }
+  if (!mentionsDb && !/\b(?:change|swap|replace)\b.+\bto\b/i.test(trimmed)) {
+    return { handled: false };
+  }
+  // Ignore slash commands (handled in Stage 0)
+  if (trimmed.startsWith("/")) return { handled: false };
+
+  if (!userId) {
+    return { handled: true, reply: "Please sign in so I can update your personal food database." };
+  }
+
+  onStatus?.("Searching groceries & protein databases...");
+  const specs = await extractNaturalDbUpdates(trimmed, signal);
+  if (specs.length === 0) return { handled: false };
+
+  const admin = getSupabaseAdmin();
+  if (!admin) {
+    return { handled: true, reply: "Database is temporarily unavailable. Please try again." };
+  }
+
+  const currentDb = await loadDatabases(userId);
+  const currentUserFoods = Array.from(currentDb.values());
+
+  const updatedSummaries: string[] = [];
+  const notFoundQueries: string[] = [];
+
+  for (const spec of specs) {
+    const matchedBrand = await searchSharedTablesForBrandItem(spec.replacement, userId);
+    if (!matchedBrand) {
+      notFoundQueries.push(spec.replacement);
+      continue;
+    }
+
+    const displayName =
+      matchedBrand.brand && !matchedBrand.name.toLowerCase().includes(matchedBrand.brand.toLowerCase())
+        ? `${matchedBrand.brand} ${matchedBrand.name}`
+        : matchedBrand.name;
+
+    const existingRow = findMatchingUserFoodRow(currentUserFoods, spec.target, `${spec.replacement} ${displayName}`);
+    const payload = {
+      user_id: userId,
+      display_name: displayName,
+      kcal_per_100g: matchedBrand.kcalPer100g,
+      protein_per_100g: matchedBrand.proteinPer100g,
+      carbs_per_100g: matchedBrand.carbsPer100g,
+      fat_per_100g: matchedBrand.fatPer100g,
+      serving_g: matchedBrand.servingG,
+      serving_ml: null,
+      kcal_per_piece: null,
+      protein_per_piece: null,
+      source: "brand",
+      count_staple_protein: false,
+      updated_at: new Date().toISOString(),
+    };
+
+    let writeErr: { message: string } | null = null;
+    if (existingRow?.id) {
+      const { error } = await admin.from("user_foods").update(payload).eq("id", existingRow.id).eq("user_id", userId);
+      writeErr = error;
+    } else {
+      const { error } = await admin.from("user_foods").upsert(payload, { onConflict: "user_id,display_name" });
+      writeErr = error;
+    }
+
+    if (!writeErr) {
+      const srcLabel = matchedBrand.sourceTable === "protein_powders" ? "protein_powders" : matchedBrand.sourceTable;
+      const srvText = matchedBrand.servingG ? `, srv ${matchedBrand.servingG}g` : "";
+      updatedSummaries.push(
+        `- ${existingRow ? `**${existingRow.name}** → ` : ""}**${displayName}** (${matchedBrand.kcalPer100g ?? 0} kcal, ${matchedBrand.proteinPer100g ?? 0}g protein/100g${srvText}) — from \`${srcLabel}\``
+      );
+    }
+  }
+
+  if (updatedSummaries.length === 0 && notFoundQueries.length > 0) {
+    return {
+      handled: true,
+      reply: `Couldn't find matching items in groceries or protein powders for: ${notFoundQueries.map((q) => `**${q}**`).join(", ")}.`,
+    };
+  }
+
+  clearMacroDbCache(userId);
+  onStatus?.("Refreshing personal database & recalculating...");
+  const refreshedDb = await loadDatabases(userId);
+
+  const replyParts: string[] = ["### Personal Database Updated", ...updatedSummaries];
+  if (notFoundQueries.length > 0) {
+    replyParts.push("", `Not found in groceries/protein powders: ${notFoundQueries.join(", ")}`);
+  }
+
+  replyParts.push("", ...formatPersonalDbSections(refreshedDb));
+
+  // Find previous food log in chat history and recalculate with updated personal DB
+  let prevMealText = "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "user") continue;
+    const candidate = m.text.trim();
+    if (!candidate || candidate === trimmed) continue;
+    const stripped = candidate.replace(/(?:^|\s)\/log\b\s*/i, "").trim();
+    if (stripped && parseMealLogDeterministic(stripped)) {
+      prevMealText = stripped;
+      break;
+    }
+  }
+
+  if (prevMealText) {
+    const prevParsed = parseMealLogDeterministic(prevMealText);
+    if (prevParsed) {
+      const { markdown, items, hasTotal } = await calculateMeals(prevParsed, userId, {
+        enableAutoSearch: true,
+        signal,
+      });
+      replyParts.push("", "---", "", "### Recalculated Previous Food Log", "", markdown);
+      return {
+        handled: true,
+        reply: replyParts.join("\n"),
+        computedItems: hasTotal ? items : undefined,
+        modelUsed: "ts-db-update-recalc",
+      };
+    }
+  }
+
+  return {
+    handled: true,
+    reply: replyParts.join("\n"),
+    modelUsed: "ts-db-update",
+  };
+}
+
 async function tryHybridMacrosPipeline(
   userText: string,
   messages: Msg[],
@@ -193,6 +486,9 @@ async function tryHybridMacrosPipeline(
 ): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
   const showTable = await handleShowMyTableIntent(userText, userId);
   if (showTable.handled) return showTable;
+
+  const dbUpdate = await handleNaturalDbUpdateAndRecalculate(userText, messages, userId, signal, onStatus);
+  if (dbUpdate.handled) return dbUpdate;
 
   // Handle /log <meal> OR conversational "/log the above meals" (saves to 24h memory)
   let workingText = userText;
@@ -607,6 +903,9 @@ export async function runLLMPipeline(params: {
     }
   }
 
+  const macrosDbContext =
+    bot.id === "madrix-macros" ? await buildFoodDbPromptContext(userId).catch(() => "") : "";
+
   const groqCfg = GROQ_CONFIG[bot.id];
   if (groqCfg && (process.env[groqCfg.envKeyName] || process.env.GROQ_API_KEY)) {
     if (globalSignal.aborted) return deadlineExceeded();
@@ -614,7 +913,7 @@ export async function runLLMPipeline(params: {
     const groqModelName = process.env[groqCfg.modelEnvName] || groqCfg.defaultModel;
     const groqHandler: GroqHandlerFn =
       bot.id === "madrix-macros"
-        ? (msgs, key, models, sig) => callGroqMacroChief(msgs, key, models, sig, owner)
+        ? (msgs, key, models, sig) => callGroqMacroChief(msgs, key, models, sig, owner, macrosDbContext)
         : groqCfg.handler;
     let groqRes = await safeGroq(groqHandler, llmMessages, getCallSignal(globalSignal));
 
@@ -658,9 +957,13 @@ export async function runLLMPipeline(params: {
   const lv = (LEVELS as readonly string[]).includes(String(level)) ? String(level) : undefined;
   const modelsToTry = Array.from(new Set([model, fallbackModel, "gemini-3.1-flash-lite"].filter(Boolean)));
 
-  const promptText = builtInBot
+  const basePromptText = builtInBot
     ? PROMPTS[builtInBot.id] ?? ""
     : String(customConfig?.soul || "You are a helpful AI assistant.");
+  const promptText =
+    bot.id === "madrix-macros" && macrosDbContext
+      ? `${basePromptText}\n\n${macrosDbContext}`
+      : basePromptText;
   const systemInstruction = { parts: [{ text: promptText }] };
   const supportsThinking = /gemini-2\.5|gemini-3/i.test(model);
   let generationConfig: Record<string, unknown> | undefined =

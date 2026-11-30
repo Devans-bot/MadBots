@@ -103,7 +103,8 @@ export async function callGroqMacroChief(
   overrideApiKey?: string,
   customModels?: string[],
   signal?: AbortSignal,
-  isOwner = false
+  isOwner = false,
+  dbContext?: string
 ): Promise<{ ok: boolean; status?: number; reply: string; responseTime: string; modelUsed?: string }> {
   const apiKey =
     overrideApiKey ||
@@ -125,7 +126,8 @@ export async function callGroqMacroChief(
   const slicedMessages = messages.slice(-12);
 
   const recentText = slicedMessages.map((m) => m.text || m.content || "").join(" ");
-  const systemPrompt = getCompactMacrosPrompt(recentText);
+  const basePrompt = getCompactMacrosPrompt(recentText);
+  const systemPrompt = dbContext ? `${basePrompt}\n\n${dbContext}` : basePrompt;
 
   const conversationMessages: GroqApiMessage[] = [
     { role: "system", content: systemPrompt },
