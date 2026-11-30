@@ -416,8 +416,17 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
 
         if (!r.ok) {
           isError = true;
-          reply = "Unable to reach agent. Please try again.";
-          showToast("Service unavailable. Please retry.");
+          const serverMsg =
+            (d?.reply && String(d.reply).trim()) ||
+            (d?.error && String(d.error).trim());
+          reply = serverMsg || "Unable to reach agent. Please try again.";
+          showToast(
+            r.status === 401
+              ? "Please sign in again."
+              : r.status === 429
+                ? "Daily message limit reached."
+                : "Service unavailable. Please retry."
+          );
         }
       }
     } catch {
