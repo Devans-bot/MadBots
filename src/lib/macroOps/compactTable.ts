@@ -24,16 +24,26 @@ function compareNames(a: FoodRecord, b: FoodRecord): number {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
 
+export type NaturalUnit = "count" | "ml" | "g";
+
+const LIQUID_NAME_RE =
+  /\b(milk|shake|juice|lassi|chaas|buttermilk|coffee|tea|water|soda|cola|smoothie|drink|oil)\b/i;
+const COUNT_NAME_RE =
+  /\b(roti|chapati|paratha|naan|burger|wrap|roll|waffle|egg|idli|dosa|samosa|slice)\b/i;
+
+export function inferNaturalUnit(r: FoodRecord): NaturalUnit {
+  if (r.kcalPerPiece != null || r.proteinPerPiece != null) return "count";
+  if ((r.servingMl != null && r.servingMl > 0) || LIQUID_NAME_RE.test(r.name)) return "ml";
+  if (r.name.toLowerCase() === "roti" || COUNT_NAME_RE.test(r.name)) return "count";
+  return "g";
+}
+
 function formatLine(shortId: string, r: FoodRecord): string {
+  const unit = inferNaturalUnit(r);
   if (r.kcalPerPiece != null || r.proteinPerPiece != null) {
-    return `${shortId}|${r.name}|pc|${num(r.kcalPerPiece)}|${num(r.proteinPerPiece)}`;
+    return `${shortId}|${r.name}|count|${num(r.kcalPerPiece)}|${num(r.proteinPerPiece)}`;
   }
-  const isRoti = r.name.toLowerCase() === "roti";
-  if ((r.servingG != null && r.servingG > 0) || isRoti) {
-    const srv = r.servingG != null && r.servingG > 0 && !(isRoti && r.servingG === 100) ? r.servingG : 40;
-    return `${shortId}|${r.name}|pc${num(srv)}g|${num(r.kcalPer100g)}|${num(r.proteinPer100g)}`;
-  }
-  return `${shortId}|${r.name}|100g|${num(r.kcalPer100g)}|${num(r.proteinPer100g)}`;
+  return `${shortId}|${r.name}|${unit}|${num(r.kcalPer100g)}|${num(r.proteinPer100g)}`;
 }
 
 /** Pure + deterministic: same records => byte-identical text (keeps prompt caching effective). */

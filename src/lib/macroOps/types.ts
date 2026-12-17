@@ -14,11 +14,11 @@ export type MealItem = {
 export type MealState = { items: MealItem[]; nextKey: number };
 
 export type Op =
-  | { op: "add"; food_id: string; qty: number; unit: Unit }
-  | { op: "add"; new: { name: string; qty: number; unit: Unit; kcal?: number; protein?: number } }
-  | { op: "set"; key: string; qty: number; unit?: Unit }
+  | { op: "add"; food_id: string; qty: number; unit: Unit; src?: string }
+  | { op: "add"; new: { name: string; qty: number; unit: Unit; kcal?: number; protein?: number }; src?: string }
+  | { op: "set"; key: string; qty: number; unit?: Unit; src?: string }
   | { op: "remove"; key: string }
-  | { op: "add_cal"; label: string; kcal: number }
+  | { op: "add_cal"; label: string; kcal: number; src?: string }
   | {
       op: "update_food";
       food_id: string;
@@ -100,13 +100,23 @@ export function validateOp(raw: unknown): { ok: true; op: Op } | { ok: false; er
               ...(typeof n.kcal === "number" ? { kcal: n.kcal } : {}),
               ...(typeof n.protein === "number" ? { protein: n.protein } : {}),
             },
+            ...(isNonEmptyString(raw.src) ? { src: raw.src.trim() } : {}),
           },
         };
       }
       if (!isNonEmptyString(raw.food_id)) return { ok: false, error: "add.food_id required" };
       if (!isPositiveNumber(raw.qty)) return { ok: false, error: "add.qty must be > 0" };
       if (!isUnit(raw.unit)) return { ok: false, error: "add.unit invalid" };
-      return { ok: true, op: { op: "add", food_id: raw.food_id.trim(), qty: raw.qty, unit: raw.unit } };
+      return {
+        ok: true,
+        op: {
+          op: "add",
+          food_id: raw.food_id.trim(),
+          qty: raw.qty,
+          unit: raw.unit,
+          ...(isNonEmptyString(raw.src) ? { src: raw.src.trim() } : {}),
+        },
+      };
     }
     case "set": {
       if (!isNonEmptyString(raw.key)) return { ok: false, error: "set.key required" };
@@ -121,6 +131,7 @@ export function validateOp(raw: unknown): { ok: true; op: Op } | { ok: false; er
           key: raw.key.trim(),
           qty: raw.qty,
           ...(isUnit(raw.unit) ? { unit: raw.unit } : {}),
+          ...(isNonEmptyString(raw.src) ? { src: raw.src.trim() } : {}),
         },
       };
     }
@@ -131,7 +142,15 @@ export function validateOp(raw: unknown): { ok: true; op: Op } | { ok: false; er
     case "add_cal": {
       if (!isNonEmptyString(raw.label)) return { ok: false, error: "add_cal.label required" };
       if (!isPositiveNumber(raw.kcal)) return { ok: false, error: "add_cal.kcal must be > 0" };
-      return { ok: true, op: { op: "add_cal", label: raw.label.trim(), kcal: raw.kcal } };
+      return {
+        ok: true,
+        op: {
+          op: "add_cal",
+          label: raw.label.trim(),
+          kcal: raw.kcal,
+          ...(isNonEmptyString(raw.src) ? { src: raw.src.trim() } : {}),
+        },
+      };
     }
     case "update_food": {
       if (!isNonEmptyString(raw.food_id)) return { ok: false, error: "update_food.food_id required" };
