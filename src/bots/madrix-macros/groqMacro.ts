@@ -194,9 +194,44 @@ export type MacroOpsCallResult = {
   ok: boolean;
   result?: LlmResult;
   error?: string;
+  auditErrors?: string[];
   modelUsed?: string;
+  tokensIn?: number;
+  tokensOut?: number;
   responseTime: string;
 };
+
+export type OpsModelStep = {
+  provider: "groq" | "gemini";
+  model: string;
+};
+
+export const DEFAULT_MACROS_OPS_MODELS_GROQ = [
+  "openai/gpt-oss-120b",
+  "qwen/qwen3.8-27b",
+  "openai/gpt-oss-20b",
+];
+
+export function getOpsModelChain(defaultGeminiModel?: string): OpsModelStep[] {
+  const groqEnv = process.env.MACROS_OPS_MODELS_GROQ;
+  const groqModels = (
+    groqEnv && groqEnv.trim().length > 0
+      ? groqEnv.split(",").map((m) => m.trim()).filter(Boolean)
+      : DEFAULT_MACROS_OPS_MODELS_GROQ
+  );
+  const smartGemini = process.env.MACROS_OPS_GEMINI_SMART_MODEL?.trim();
+  const fallbackGemini =
+    process.env.MACROS_OPS_GEMINI_MODEL?.trim() || defaultGeminiModel || "gemini-3.5-flash-lite";
+
+  const chain: OpsModelStep[] = groqModels.map((model) => ({ provider: "groq", model }));
+  if (smartGemini) {
+    chain.push({ provider: "gemini", model: smartGemini });
+  }
+  if (fallbackGemini && fallbackGemini !== smartGemini) {
+    chain.push({ provider: "gemini", model: fallbackGemini });
+  }
+  return chain;
+}
 
 function referencedFoodIds(result: LlmResult): string[] {
   const ids: string[] = [];
@@ -227,89 +262,216 @@ function parseOpsJson(raw: string, validFoodIds?: Set<string>): { ok: true; resu
 
 /**
  * Single LLM call for ops mode: no tools, no loop, no chat history.
- * Order: gpt-oss-20b -> gpt-oss-120b (invalid JSON / unknown id) -> Gemini flash-lite.
+ * Configurable chain: MACROS_OPS_MODELS_GROQ -> MACROS_OPS_GEMINI_SMART_MODEL -> MACROS_OPS_GEMINI_MODEL.
+ * Moves to next model on invalid JSON, truncation (finish_reason === "length"), failed audit, 429/5xx, timeout, or circuit open.
  */
 export async function callGroqMacroOps(params: {
   systemPrompt: string;
   userMessage: string;
   validFoodIds?: Set<string>;
+  auditResult?: (result: LlmResult) => { ok: true } | { ok: false; errors: string[] };
   overrideApiKey?: string;
   geminiKey?: string;
   geminiModel?: string;
   signal?: AbortSignal;
 }): Promise<MacroOpsCallResult> {
-  const { systemPrompt, userMessage, validFoodIds, signal } = params;
+  const { systemPrompt, userMessage, validFoodIds, auditResult, signal } = params;
   const start = performance.now();
   const fmt = () => {
     const ms = Math.round(performance.now() - start);
     return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
   };
 
-  const apiKey = params.overrideApiKey || process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  const groqApiKey = params.overrideApiKey || process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  const chain = getOpsModelChain(params.geminiModel);
   let lastError = "All models failed";
+  let retryFeedback: string | null = null;
+  let lastAudited: {
+    result: LlmResult;
+    modelUsed: string;
+    errors: string[];
+    tokensIn?: number;
+    tokensOut?: number;
+  } | null = null;
 
-  if (apiKey) {
-    for (const model of ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]) {
-      if (signal?.aborted) return { ok: false, error: "Request timed out.", responseTime: fmt() };
+  for (const step of chain) {
+    if (signal?.aborted) return { ok: false, error: "Request timed out.", responseTime: fmt() };
+
+    if (step.provider === "groq") {
+      if (!groqApiKey) continue;
+
+      const messages: Array<{ role: "system" | "user"; content: string }> = [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userMessage },
+      ];
+      if (retryFeedback) {
+        messages.push({
+          role: "user",
+          content: `Previous attempt failed validation. Fix these specific issues and output valid JSON:\n- ${retryFeedback}`,
+        });
+      }
+
+      const isGptOss = /gpt-oss/i.test(step.model);
+      const body: Record<string, unknown> = {
+        messages,
+        response_format: { type: "json_object" },
+        temperature: 0,
+        max_tokens: 1500,
+        ...(isGptOss ? { reasoning_effort: "low", include_reasoning: false } : {}),
+      };
+
       const res = await callGroqGuarded({
-        model,
-        apiKey,
-        body: {
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userMessage },
-          ],
-          response_format: { type: "json_object" },
-          temperature: 0,
-          max_tokens: 400,
-          include_reasoning: false,
-          reasoning_effort: "low",
-        },
+        model: step.model,
+        apiKey: groqApiKey,
+        body,
         signal,
       });
+
       if (!res.ok) {
         lastError = res.error || `HTTP ${res.status}`;
         continue;
       }
-      if (process.env.NODE_ENV !== "production") {
-        const u = res.data?.usage as
-          | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
-          | undefined;
-        console.log(
-          `[MacroOps] model=${model} prompt=${u?.prompt_tokens ?? "?"} completion=${u?.completion_tokens ?? "?"} total=${u?.total_tokens ?? "?"}`
-        );
+
+      const usage = res.data?.usage as
+        | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+        | undefined;
+      const tokensIn = usage?.prompt_tokens;
+      const tokensOut = usage?.completion_tokens;
+
+      const choice = res.data?.choices?.[0] as
+        | { finish_reason?: string; message?: { content?: string } }
+        | undefined;
+      if (choice?.finish_reason === "length") {
+        lastError = `Truncated output (finish_reason=length) on ${step.model}`;
+        continue;
       }
-      const raw = String(res.data?.choices?.[0]?.message?.content || "");
+
+      const raw = String(choice?.message?.content || "");
       const parsed = parseOpsJson(raw, validFoodIds);
-      if (parsed.ok) return { ok: true, result: parsed.result, modelUsed: model, responseTime: fmt() };
-      lastError = parsed.error;
+      if (!parsed.ok) {
+        lastError = parsed.error;
+        continue;
+      }
+
+      if (auditResult) {
+        const audit = auditResult(parsed.result);
+        if (!audit.ok) {
+          lastAudited = {
+            result: parsed.result,
+            modelUsed: step.model,
+            errors: audit.errors,
+            tokensIn,
+            tokensOut,
+          };
+          retryFeedback = audit.errors.join("\n- ");
+          lastError = `Audit failed: ${audit.errors[0] ?? "invalid ops"}`;
+          continue;
+        }
+      }
+
+      return {
+        ok: true,
+        result: parsed.result,
+        modelUsed: step.model,
+        tokensIn,
+        tokensOut,
+        responseTime: fmt(),
+      };
+    }
+
+    if (step.provider === "gemini") {
+      if (!params.geminiKey) continue;
+
+      const contents: Array<{ role: "user"; parts: Array<{ text: string }> }> = [
+        { role: "user", parts: [{ text: userMessage }] },
+      ];
+      if (retryFeedback) {
+        contents.push({
+          role: "user",
+          parts: [
+            {
+              text: `Previous attempt failed validation. Fix these specific issues and output valid JSON:\n- ${retryFeedback}`,
+            },
+          ],
+        });
+      }
+
+      const g = await generateWithFallback(
+        [step.model],
+        params.geminiKey,
+        {
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents,
+          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 1500 },
+        },
+        1,
+        signal
+      );
+
+      if (!g.ok) {
+        lastError = g.message;
+        continue;
+      }
+
+      const candidates = g.data.candidates as
+        | Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string }> } }>
+        | undefined;
+      if (candidates?.[0]?.finishReason === "MAX_TOKENS") {
+        lastError = `Truncated output (MAX_TOKENS) on ${step.model}`;
+        continue;
+      }
+
+      const meta = g.data.usageMetadata as
+        | { promptTokenCount?: number; candidatesTokenCount?: number }
+        | undefined;
+      const tokensIn = meta?.promptTokenCount;
+      const tokensOut = meta?.candidatesTokenCount;
+
+      const raw = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      const parsed = parseOpsJson(raw, validFoodIds);
+      if (!parsed.ok) {
+        lastError = parsed.error;
+        continue;
+      }
+
+      if (auditResult) {
+        const audit = auditResult(parsed.result);
+        if (!audit.ok) {
+          lastAudited = {
+            result: parsed.result,
+            modelUsed: step.model,
+            errors: audit.errors,
+            tokensIn,
+            tokensOut,
+          };
+          retryFeedback = audit.errors.join("\n- ");
+          lastError = `Audit failed: ${audit.errors[0] ?? "invalid ops"}`;
+          continue;
+        }
+      }
+
+      return {
+        ok: true,
+        result: parsed.result,
+        modelUsed: step.model,
+        tokensIn,
+        tokensOut,
+        responseTime: fmt(),
+      };
     }
   }
 
-  if (params.geminiKey && !signal?.aborted) {
-    const model = params.geminiModel || "gemini-3.5-flash-lite";
-    const g = await generateWithFallback(
-      [model],
-      params.geminiKey,
-      {
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: userMessage }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 400 },
-      },
-      1,
-      signal
-    );
-    if (g.ok) {
-      const candidates = g.data.candidates as
-        | Array<{ content?: { parts?: Array<{ text?: string }> } }>
-        | undefined;
-      const raw = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      const parsed = parseOpsJson(raw, validFoodIds);
-      if (parsed.ok) return { ok: true, result: parsed.result, modelUsed: model, responseTime: fmt() };
-      lastError = parsed.error;
-    } else {
-      lastError = g.message;
-    }
+  // If all models failed audit, return the last schema-valid candidate so caller can repair from `src`
+  if (lastAudited) {
+    return {
+      ok: true,
+      result: lastAudited.result,
+      auditErrors: lastAudited.errors,
+      modelUsed: lastAudited.modelUsed,
+      tokensIn: lastAudited.tokensIn,
+      tokensOut: lastAudited.tokensOut,
+      responseTime: fmt(),
+    };
   }
 
   return { ok: false, error: lastError, responseTime: fmt() };

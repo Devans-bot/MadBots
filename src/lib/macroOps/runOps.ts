@@ -6,6 +6,7 @@ import { callGroqMacroOps, type MacroOpsCallResult } from "@/bots/madrix-macros/
 import { buildCompactTable, type CompactTable } from "@/lib/macroOps/compactTable";
 import { applyOps } from "@/lib/macroOps/applyOps";
 import { renderMeal } from "@/lib/macroOps/renderMeal";
+import { auditOps, repairOpsFromSrc } from "@/lib/macroOps/validateOps";
 import {
   createEmptyMealState,
   type MealItem,
@@ -129,6 +130,11 @@ export async function runMacroOpsPipeline(params: MacroOpsPipelineParams): Promi
     systemPrompt,
     userMessage: message,
     validFoodIds: new Set(table.idMap.keys()),
+    auditResult: (res) => {
+      if (res.intent === "chat") return { ok: true };
+      const audited = auditOps(res.ops, message, table.idMap, state);
+      return audited.ok ? { ok: true } : { ok: false, errors: audited.errors };
+    },
     geminiKey: params.geminiKey,
     geminiModel: params.geminiModel,
     signal,
@@ -141,21 +147,49 @@ export async function runMacroOpsPipeline(params: MacroOpsPipelineParams): Promi
       ok: true,
       reply: cleanReply(llm.result.reply || ""),
       modelUsed: llm.modelUsed,
+      tokensIn: llm.tokensIn,
+      tokensOut: llm.tokensOut,
       responseTime: llm.responseTime,
     };
   }
 
   onStatus?.("Calculating macros...");
-  const applied = await applyOps(state, llm.result.ops, table.idMap, userId, deps?.applyOpsDeps);
+  const finalAudit = auditOps(llm.result.ops, message, table.idMap, state);
+  let opsToApply = finalAudit.normalizedOps;
+  const extraAssumptions: string[] = [];
+
+  if (!finalAudit.ok) {
+    const repaired = repairOpsFromSrc(llm.result.ops, message, table.idMap, state);
+    opsToApply = repaired.ops;
+    extraAssumptions.push(...repaired.notes);
+  }
+
+  const applied = await applyOps(state, opsToApply, table.idMap, userId, deps?.applyOpsDeps);
   if (applied.errors.length > 0) console.warn("[MacroOps] applyOps errors:", applied.errors.join(" | "));
 
   if (userId) await saveState(userId, applied.state);
 
   const records = Array.from(applied.idMap.values());
-  const reply = await renderMeal(applied.state, userId, llm.result, {
-    records,
-    skipGoalFetch: deps?.skipGoalFetch,
-  });
+  const reply = await renderMeal(
+    applied.state,
+    userId,
+    {
+      greeting: llm.result.greeting,
+      assumptions: [...llm.result.assumptions, ...extraAssumptions],
+    },
+    {
+      records,
+      skipGoalFetch: deps?.skipGoalFetch,
+    }
+  );
 
-  return { ok: true, reply, modelUsed: llm.modelUsed, responseTime: llm.responseTime, state: applied.state };
+  return {
+    ok: true,
+    reply,
+    modelUsed: llm.modelUsed,
+    tokensIn: llm.tokensIn,
+    tokensOut: llm.tokensOut,
+    responseTime: llm.responseTime,
+    state: applied.state,
+  };
 }
