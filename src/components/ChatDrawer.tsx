@@ -33,9 +33,11 @@ type Msg = {
 interface ChatDrawerProps {
   botId: string;
   onClose: () => void;
+  onOpenMacroDrawer?: () => void;
+  onBotInfoClick?: () => void;
 }
 
-export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
+export function ChatDrawer({ botId, onClose, onOpenMacroDrawer, onBotInfoClick }: ChatDrawerProps) {
   const [bot, setBot] = useState<Bot>(() => BOTS.find((b) => b.id === botId) ?? BOTS[0]);
   const { s } = useSettings();
 
@@ -515,9 +517,11 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
           ? ["Shoulder pain during bench press", "Lower back tightness after deadlifts", "Knee pain on squats"]
           : ["Explain Binary Search in C++", "Debug my Python loop", "OOP 4 pillars in JS"];
 
+  const isMacro = bot.id === "madrix-macros";
+
   const botRowBg =
-    bot.id === "madrix-macros"
-      ? "bg-white dark:bg-[#1c1f24] border-r-[3px] border-r-emerald-500 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
+    isMacro
+      ? "bg-[#111215] border-r-[3px] border-r-emerald-500 shadow-none"
       : bot.id === "bhima-coach"
         ? "bg-white dark:bg-[#1c1f24] border-r-[3px] border-r-orange-500 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
         : bot.id === "madrix-rehab"
@@ -547,34 +551,126 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
     <div
       ref={drawerRef}
       data-testid="chat-sheet"
-      className="absolute inset-x-0 top-[calc(env(safe-area-inset-top,0px)+45px)] bottom-0 z-30 flex flex-col bg-transparent overflow-visible select-none"
+      className={`absolute inset-x-0 bottom-0 z-30 flex flex-col overflow-visible select-none ${
+        isMacro
+          ? "top-[calc(env(safe-area-inset-top,0px)+10px)] bg-black"
+          : "top-[calc(env(safe-area-inset-top,0px)+45px)] bg-transparent"
+      }`}
     >
-      {/* Top frame matching SettingsDrawer top border */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-t-[30px] pt-[2px] px-[1.5px] pb-0 madbots-chat-neon-frame max-w-3xl w-full mx-auto">
+      {/* Top frame matching SettingsDrawer top border (removed for Macro-Chief pure black screen) */}
+      <div
+        className={`flex-1 min-h-0 flex flex-col max-w-3xl w-full mx-auto ${
+          isMacro
+            ? "bg-black"
+            : "rounded-t-[30px] pt-[2px] px-[1.5px] pb-0 madbots-chat-neon-frame"
+        }`}
+      >
         <section
           aria-label={`Chat with ${bot.name}`}
-          className="flex-1 min-h-0 flex flex-col relative overflow-hidden rounded-t-[28px] bg-[var(--ui-bg)] madbots-graph-grid"
+          className={`flex-1 min-h-0 flex flex-col relative overflow-hidden ${
+            isMacro
+              ? "bg-black text-zinc-100"
+              : "rounded-t-[28px] bg-[var(--ui-bg)] madbots-graph-grid"
+          }`}
+          style={
+            isMacro
+              ? ({
+                  "--ui-bg": "#000000",
+                  "--ui-sheet": "#0c0d10",
+                  "--ui-card": "#141519",
+                  "--ui-card-alt": "#111215",
+                  "--ui-text": "#f4f4f6",
+                  "--ui-muted": "#9ca3af",
+                  "--ui-border": "#26282e",
+                } as React.CSSProperties)
+              : undefined
+          }
         >
-          {/* Top Draggable Swipe Handle */}
-          <div
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            className="shrink-0 z-30 pt-0.5 pb-0 touch-none cursor-grab active:cursor-grabbing"
-          >
-            {/* Centered Horizontal Swipe Bar (20% wider, +2px thicker) */}
-            <div className="relative flex items-center justify-center px-3">
+          {isMacro ? (
+            /* Macro-Chief in-screen floating top controls: back + bot icon top-left, drawer icon top-right */
+            <div
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="shrink-0 z-30 px-3 pt-1.5 pb-2 flex items-center justify-between touch-none"
+            >
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={animateClose}
+                  aria-label="Back to Agents"
+                  className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+                >
+                  <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => onBotInfoClick?.()}
+                  aria-label={`Open ${bot.name} profile`}
+                  className="relative w-9 h-9 rounded-full overflow-visible flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+                >
+                  {bot.avatar ? (
+                    <img
+                      src={bot.avatar}
+                      alt={bot.name}
+                      className="w-9 h-9 rounded-full object-cover border border-white/20"
+                    />
+                  ) : (
+                    <div
+                      className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-white text-sm border border-white/20"
+                      style={{ background: bot.color }}
+                    >
+                      {bot.initial}
+                    </div>
+                  )}
+                  <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#23a55a] border-2 border-black" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 data-testid="ios-swipe-bar"
                 aria-label="Swipe down or click to close chat"
-                className="group w-36 h-3.5 flex items-center justify-center rounded-full focus:outline-none"
+                className="group w-20 h-4 flex items-center justify-center rounded-full focus:outline-none cursor-grab active:cursor-grabbing"
               >
-                <span className="w-[58px] h-[6px] rounded-full bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-400 transition-colors" />
+                <span className="w-10 h-1 rounded-full bg-zinc-700 group-hover:bg-zinc-500 transition-colors" />
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => onOpenMacroDrawer?.()}
+                aria-label="Macro-Chief options"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+              >
+                <span className="material-symbols-outlined text-[21px]">menu</span>
               </button>
             </div>
-          </div>
+          ) : (
+            /* Top Draggable Swipe Handle */
+            <div
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              className="shrink-0 z-30 pt-0.5 pb-0 touch-none cursor-grab active:cursor-grabbing"
+            >
+              {/* Centered Horizontal Swipe Bar (20% wider, +2px thicker) */}
+              <div className="relative flex items-center justify-center px-3">
+                <button
+                  type="button"
+                  data-testid="ios-swipe-bar"
+                  aria-label="Swipe down or click to close chat"
+                  className="group w-36 h-3.5 flex items-center justify-center rounded-full focus:outline-none"
+                >
+                  <span className="w-[58px] h-[6px] rounded-full bg-zinc-300 dark:bg-zinc-600 group-hover:bg-zinc-400 dark:group-hover:bg-zinc-400 transition-colors" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Scrollable Message Viewport (Discord DM Layout, thin scrollbar) */}
           <div
@@ -863,9 +959,19 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
             )}
           </div>
 
-          {/* Docked Bottom Liquid-Glass Interaction Unit */}
-          <div className="absolute bottom-0 left-0 right-0 z-30 w-full px-1 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+6px)] bg-white/75 dark:bg-[#0b0c10]/75 backdrop-blur-md pointer-events-none">
-            <div className="mx-auto max-w-xl flex flex-col gap-2 pointer-events-auto">
+          {/* Docked Bottom Interaction Unit (no blur backdrop box for Macro-Chief) */}
+          <div
+            className={`absolute bottom-0 left-0 right-0 z-30 w-full pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+6px)] pointer-events-none ${
+              isMacro
+                ? "px-2 bg-transparent"
+                : "px-1 bg-white/75 dark:bg-[#0b0c10]/75 backdrop-blur-md"
+            }`}
+          >
+            <div
+              className={`mx-auto flex flex-col gap-2 pointer-events-auto ${
+                isMacro ? "w-full max-w-3xl" : "max-w-xl"
+              }`}
+            >
 
               {/* Unified Voice Amplifier Pulse (shown ONLY when user is actively speaking or TTS is playing) */}
               {(speakingId || isUserSpeaking) && (
@@ -1092,11 +1198,21 @@ export function ChatDrawer({ botId, onClose }: ChatDrawerProps) {
                 </>
               )}
 
-              {/* Two-level Black Poppins Input Box (70% default -> 88% on tap/type) */}
+              {/* Two-level Poppins Input Box (Macro-Chief: charcoal + blur-md, +30% wider default -> full width on tap) */}
               <div
                 onClick={() => textareaRef.current?.focus()}
-                className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border transition-all duration-300 ease-out flex flex-col gap-1 ${
-                  inputFocused || isTypingActive || verifyActive ? "w-[90%]" : "w-[80%]"
+                className={`mx-auto px-[10px] py-1.5 rounded-[22px] text-white border transition-all duration-300 ease-out flex flex-col gap-1 ${
+                  isMacro
+                    ? "bg-[#222428]/80 backdrop-blur-md"
+                    : "bg-black"
+                } ${
+                  isMacro
+                    ? inputFocused || isTypingActive || verifyActive
+                      ? "w-full"
+                      : "w-[92%]"
+                    : inputFocused || isTypingActive || verifyActive
+                      ? "w-[90%]"
+                      : "w-[80%]"
                 }`}
                 style={{
                   fontFamily: "var(--font-poppins)",

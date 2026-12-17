@@ -50,7 +50,76 @@ const WEB_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const webSearchCache = new Map<string, { candidate: WebSearchFoodCandidate | null; expiresAt: number }>();
 const aiEstimateCache = new Map<string, { kcal: number; protein: number; expiresAt: number }>();
 
-async function estimateUnknownItemWithGroq(
+export const MACRO_GREETINGS: readonly string[] = [
+  "Locked in, bro — here's your macro breakdown 😎",
+  "Got you, bro — tallied up your numbers 😄",
+  "Clean log, bro — here's how your macros stack up 😊",
+  "All weighed up, bro — here's your breakdown 😁",
+];
+
+export function formatProteinGrams(protein: number): string {
+  return Number.isInteger(Number(protein.toFixed(1))) ? String(Math.round(protein)) : protein.toFixed(1);
+}
+
+export function formatMacroTotalBlock(params: {
+  title: string;
+  totalKcal: number;
+  totalProtein: number;
+  goalLine?: string | null;
+}): string[] {
+  return [
+    ":::macro-total",
+    `title: ${params.title}`,
+    `calories: ${Math.round(params.totalKcal).toLocaleString("en-US")}`,
+    `protein: ${formatProteinGrams(params.totalProtein)}g`,
+    ...(params.goalLine ? [`goal: ${params.goalLine}`] : []),
+    ":::",
+  ];
+}
+
+export async function fetchDailyMacrosGoalLine(
+  userId: string,
+  totalKcal: number,
+  totalProtein: number
+): Promise<string | null> {
+  try {
+    const supabase = await createSupabaseServerClient();
+    if (!supabase) return null;
+    const { data: goalRow } = await supabase
+      .from("meal_plans")
+      .select("target_kcal, total_kcal")
+      .eq("user_id", userId)
+      .eq("name", "Daily Macros Goal")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (goalRow?.target_kcal == null || goalRow?.total_kcal == null) return null;
+    const kcalGoal = Number(goalRow.target_kcal);
+    const proteinGoal = Number(goalRow.total_kcal);
+    const calDiff = Math.round(kcalGoal - totalKcal);
+    const protDiff = Math.round((proteinGoal - totalProtein) * 10) / 10;
+
+    if (calDiff >= 0 && protDiff >= 0) {
+      return `${calDiff.toLocaleString("en-US")} cal, ${protDiff}g protein left to complete your goal 😄`;
+    }
+    if (calDiff < 0 && protDiff < 0) {
+      return `You are over by ${Math.abs(calDiff).toLocaleString("en-US")} cal and ${Math.abs(protDiff)}g protein 😅`;
+    }
+    const calPart =
+      calDiff >= 0
+        ? `${calDiff.toLocaleString("en-US")} cal left`
+        : `over by ${Math.abs(calDiff).toLocaleString("en-US")} cal`;
+    const protPart =
+      protDiff >= 0 ? `${protDiff}g protein left` : `over by ${Math.abs(protDiff)}g protein`;
+    return `${calPart}, ${protPart} (goal: ${kcalGoal.toLocaleString("en-US")} cal, ${proteinGoal}g protein) 😊`;
+  } catch {
+    return null;
+  }
+}
+
+export async function estimateUnknownItemWithGroq(
   item: ParsedItem,
   signal?: AbortSignal
 ): Promise<{ kcal: number; protein: number } | null> {
@@ -627,62 +696,11 @@ export async function calculateMeals(
     return { markdown: "", unmatched: notFoundItems, items, webAddedItems, hasTotal: false };
   }
 
-  const finalKcal = Math.round(totalKcal).toLocaleString("en-US");
-  const finalProtein = Number.isInteger(Number(totalProtein.toFixed(1)))
-    ? String(Math.round(totalProtein))
-    : totalProtein.toFixed(1);
-
   const isOutletLookup = Boolean(options?.preferredOutlet);
-  const greetings = [
-    "Locked in, bro — here's your macro breakdown 😎",
-    "Got you, bro — tallied up your numbers 😄",
-    "Clean log, bro — here's how your macros stack up 😊",
-    "All weighed up, bro — here's your breakdown 😁",
-  ];
-  const greeting = greetings[(items.length + Math.round(totalKcal)) % greetings.length];
+  const greeting = MACRO_GREETINGS[(items.length + Math.round(totalKcal)) % MACRO_GREETINGS.length];
 
-  let goalLine: string | null = null;
-  if (!isOutletLookup && userId) {
-    try {
-      const supabase = await createSupabaseServerClient();
-      if (supabase) {
-        const { data: goalRow } = await supabase
-          .from("meal_plans")
-          .select("target_kcal, total_kcal")
-          .eq("user_id", userId)
-          .eq("name", "Daily Macros Goal")
-          .eq("is_active", true)
-          .order("created_at", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (goalRow?.target_kcal != null && goalRow?.total_kcal != null) {
-          const kcalGoal = Number(goalRow.target_kcal);
-          const proteinGoal = Number(goalRow.total_kcal);
-          const calDiff = Math.round(kcalGoal - totalKcal);
-          const protDiff = Math.round((proteinGoal - totalProtein) * 10) / 10;
-
-          if (calDiff >= 0 && protDiff >= 0) {
-            goalLine = `${calDiff.toLocaleString("en-US")} cal, ${protDiff}g protein left to complete your goal 😄`;
-          } else if (calDiff < 0 && protDiff < 0) {
-            goalLine = `You are over by ${Math.abs(calDiff).toLocaleString("en-US")} cal and ${Math.abs(protDiff)}g protein 😅`;
-          } else {
-            const calPart =
-              calDiff >= 0
-                ? `${calDiff.toLocaleString("en-US")} cal left`
-                : `over by ${Math.abs(calDiff).toLocaleString("en-US")} cal`;
-            const protPart =
-              protDiff >= 0
-                ? `${protDiff}g protein left`
-                : `over by ${Math.abs(protDiff)}g protein`;
-            goalLine = `${calPart}, ${protPart} (goal: ${kcalGoal.toLocaleString("en-US")} cal, ${proteinGoal}g protein) 😊`;
-          }
-        }
-      }
-    } catch {
-      // ignore goal lookup error
-    }
-  }
+  const goalLine: string | null =
+    !isOutletLookup && userId ? await fetchDailyMacrosGoalLine(userId, totalKcal, totalProtein) : null;
 
   const lines: string[] = [];
   if (!isOutletLookup) {
@@ -702,15 +720,7 @@ export async function calculateMeals(
         ? "Total"
         : "Total Macros";
 
-  lines.push(
-    "",
-    ":::macro-total",
-    `title: ${totalTitle}`,
-    `calories: ${finalKcal}`,
-    `protein: ${finalProtein}g`,
-    ...(goalLine ? [`goal: ${goalLine}`] : []),
-    ":::"
-  );
+  lines.push("", ...formatMacroTotalBlock({ title: totalTitle, totalKcal, totalProtein, goalLine }));
 
   if (notFoundItems.length > 0) {
     lines.push("", "Not found (excluded from total): " + notFoundItems.map((u) => u.name).join(", "));

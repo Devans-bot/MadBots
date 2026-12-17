@@ -2,6 +2,8 @@ import { getCompactMacrosPrompt } from "./prompt";
 import { GROQ_MACROS_TOOLS, handleMacrosToolCall } from "./tools";
 import { cleanReply } from "@/lib/formatReply";
 import { callGroqGuarded } from "@/lib/groqGuard";
+import { generateWithFallback } from "@/lib/gemini";
+import { validateLlmResult, type LlmResult } from "@/lib/macroOps/types";
 
 export interface ChatMessage {
   role: "user" | "model" | "assistant";
@@ -186,4 +188,129 @@ export async function callGroqMacroChief(
     reply: `Groq Macro-Chief service error: ${lastError || "Empty response from all Groq models"}`,
     responseTime: elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`,
   };
+}
+
+export type MacroOpsCallResult = {
+  ok: boolean;
+  result?: LlmResult;
+  error?: string;
+  modelUsed?: string;
+  responseTime: string;
+};
+
+function referencedFoodIds(result: LlmResult): string[] {
+  const ids: string[] = [];
+  for (const op of result.ops) {
+    if (op.op === "add" && "food_id" in op) ids.push(op.food_id);
+    if (op.op === "update_food" || op.op === "delete_food") ids.push(op.food_id);
+  }
+  return ids;
+}
+
+function parseOpsJson(raw: string, validFoodIds?: Set<string>): { ok: true; result: LlmResult } | { ok: false; error: string } {
+  const match = raw.match(/\{[\s\S]*\}/);
+  if (!match) return { ok: false, error: "No JSON object in model output" };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return { ok: false, error: "Invalid JSON from model" };
+  }
+  const v = validateLlmResult(parsed);
+  if (!v.ok) return { ok: false, error: v.error };
+  if (validFoodIds) {
+    const unknown = referencedFoodIds(v.data).find((id) => !validFoodIds.has(id));
+    if (unknown) return { ok: false, error: `Unknown food_id ${unknown}` };
+  }
+  return { ok: true, result: v.data };
+}
+
+/**
+ * Single LLM call for ops mode: no tools, no loop, no chat history.
+ * Order: gpt-oss-20b -> gpt-oss-120b (invalid JSON / unknown id) -> Gemini flash-lite.
+ */
+export async function callGroqMacroOps(params: {
+  systemPrompt: string;
+  userMessage: string;
+  validFoodIds?: Set<string>;
+  overrideApiKey?: string;
+  geminiKey?: string;
+  geminiModel?: string;
+  signal?: AbortSignal;
+}): Promise<MacroOpsCallResult> {
+  const { systemPrompt, userMessage, validFoodIds, signal } = params;
+  const start = performance.now();
+  const fmt = () => {
+    const ms = Math.round(performance.now() - start);
+    return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${ms}ms`;
+  };
+
+  const apiKey = params.overrideApiKey || process.env.GROQ_API_KEY_MACROS || process.env.GROQ_API_KEY;
+  let lastError = "All models failed";
+
+  if (apiKey) {
+    for (const model of ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]) {
+      if (signal?.aborted) return { ok: false, error: "Request timed out.", responseTime: fmt() };
+      const res = await callGroqGuarded({
+        model,
+        apiKey,
+        body: {
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userMessage },
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0,
+          max_tokens: 400,
+          include_reasoning: false,
+          reasoning_effort: "low",
+        },
+        signal,
+      });
+      if (!res.ok) {
+        lastError = res.error || `HTTP ${res.status}`;
+        continue;
+      }
+      if (process.env.NODE_ENV !== "production") {
+        const u = res.data?.usage as
+          | { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }
+          | undefined;
+        console.log(
+          `[MacroOps] model=${model} prompt=${u?.prompt_tokens ?? "?"} completion=${u?.completion_tokens ?? "?"} total=${u?.total_tokens ?? "?"}`
+        );
+      }
+      const raw = String(res.data?.choices?.[0]?.message?.content || "");
+      const parsed = parseOpsJson(raw, validFoodIds);
+      if (parsed.ok) return { ok: true, result: parsed.result, modelUsed: model, responseTime: fmt() };
+      lastError = parsed.error;
+    }
+  }
+
+  if (params.geminiKey && !signal?.aborted) {
+    const model = params.geminiModel || "gemini-3.5-flash-lite";
+    const g = await generateWithFallback(
+      [model],
+      params.geminiKey,
+      {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userMessage }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 400 },
+      },
+      1,
+      signal
+    );
+    if (g.ok) {
+      const candidates = g.data.candidates as
+        | Array<{ content?: { parts?: Array<{ text?: string }> } }>
+        | undefined;
+      const raw = candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      const parsed = parseOpsJson(raw, validFoodIds);
+      if (parsed.ok) return { ok: true, result: parsed.result, modelUsed: model, responseTime: fmt() };
+      lastError = parsed.error;
+    } else {
+      lastError = g.message;
+    }
+  }
+
+  return { ok: false, error: lastError, responseTime: fmt() };
 }

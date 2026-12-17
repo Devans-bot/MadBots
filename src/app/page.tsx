@@ -157,32 +157,34 @@ export default function Home() {
         />
       </div>
 
-      {/* MOBILE MODE UI (Preserved untouched) */}
-      <div className="md:hidden h-dvh w-full flex flex-col relative overflow-hidden madbots-graph-grid">
-        {/* Persistent Global MaDbotS Header (never disappears; pushes up 5px when drawer opens) */}
-        <MainHeader
-          isChatOpen={Boolean(activeBotId) || showSettings || showAddModal}
-          activeBot={activeBotId ? allBots.find((b) => b.id === activeBotId) ?? null : null}
-          onHomeClick={() => {
-            setActiveBotId(null);
-            setShowBotProfile(false);
-            setShowSettings(false);
-            setShowAddModal(false);
-          }}
-          onBotInfoClick={() => {
-            if (activeBotId) setShowBotProfile(true);
-          }}
-          onSettingsClick={() => {
-            if (activeBotId === "madrix-macros") {
-              setShowMacroDrawer(true);
-              return;
-            }
-            setActiveBotId(null);
-            setShowBotProfile(false);
-            setShowAddModal(false);
-            setShowSettings(true);
-          }}
-        />
+      {/* MOBILE MODE UI (Preserved untouched except Macro-Chief pure black no-header mode) */}
+      <div
+        className={`md:hidden h-dvh w-full flex flex-col relative overflow-hidden ${
+          activeBotId === "madrix-macros" ? "bg-black" : "madbots-graph-grid"
+        }`}
+      >
+        {/* Persistent Global MaDbotS Header (hidden for Macro-Chief which renders controls inside chat screen) */}
+        {activeBotId !== "madrix-macros" && (
+          <MainHeader
+            isChatOpen={Boolean(activeBotId) || showSettings || showAddModal}
+            activeBot={activeBotId ? allBots.find((b) => b.id === activeBotId) ?? null : null}
+            onHomeClick={() => {
+              setActiveBotId(null);
+              setShowBotProfile(false);
+              setShowSettings(false);
+              setShowAddModal(false);
+            }}
+            onBotInfoClick={() => {
+              if (activeBotId) setShowBotProfile(true);
+            }}
+            onSettingsClick={() => {
+              setActiveBotId(null);
+              setShowBotProfile(false);
+              setShowAddModal(false);
+              setShowSettings(true);
+            }}
+          />
+        )}
 
       {/* Home Content Underneath (overflow locked when drawer is open to prevent background bounce) */}
       <div
@@ -354,6 +356,10 @@ export default function Home() {
         <ChatDrawer
           key={activeBotId}
           botId={activeBotId}
+          onOpenMacroDrawer={
+            activeBotId === "madrix-macros" ? () => setShowMacroDrawer(true) : undefined
+          }
+          onBotInfoClick={() => setShowBotProfile(true)}
           onClose={() => {
             setShowBotProfile(false);
             setActiveBotId(null);

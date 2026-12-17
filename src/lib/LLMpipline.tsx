@@ -16,6 +16,7 @@ import {
 } from "@/lib/calculateMacros";
 import { parseOutletCommand } from "@/lib/outlets";
 import {
+  NEW_USER_ONBOARDING_PROMPT,
   buildFoodDbPromptContext,
   getSharedFoodTable,
   matchInRecords,
@@ -26,6 +27,7 @@ import { getSupabaseAdmin } from "@/lib/supabase";
 import { callGroqGuarded } from "@/lib/groqGuard";
 import { MACROS_TOOLS, handleMacrosToolCall } from "@/bots/madrix-macros/tools";
 import { callGroqMacroChief } from "@/bots/madrix-macros/groqMacro";
+import { runMacroOpsPipeline } from "@/lib/macroOps/runOps";
 import { callGroqBhima } from "@/bots/bhima-coach/groqBhima";
 import { callGroqDexter } from "@/bots/madrix-codes/groqDexter";
 import { callGroqRehab } from "@/bots/madrix-rehab/groqRehab";
@@ -484,8 +486,9 @@ async function tryHybridMacrosPipeline(
   messages: Msg[],
   signal: AbortSignal,
   userId?: string | null,
-  onStatus?: (text: string) => void
-): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
+  onStatus?: (text: string) => void,
+  opsMode = false
+): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string; workingText?: string }> {
   // Handle /log <meal> OR conversational "/log the above meals" (saves to 24h memory)
   let workingText = userText;
   const logCmdMatch = workingText.trim().match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
@@ -545,6 +548,9 @@ async function tryHybridMacrosPipeline(
 
   const saveConfirm = await handlePendingWebSaveConfirmation(userText, messages, userId);
   if (saveConfirm.handled) return saveConfirm;
+
+  // Ops mode: only slash commands + save-confirmation are handled here; the LLM interprets everything else
+  if (opsMode) return { handled: false, workingText };
 
   // Handle short follow-up edit like "make it 2" / "change to 2"
   const editMatch = workingText.trim().match(/^(?:make it|change(?: it)? to)\s+(\d+(?:\.\d+)?)\s*(g|gm|ml|pc|pcs)?$/i);
@@ -856,6 +862,59 @@ export async function runLLMPipeline(params: {
     } catch {
       // ignore onboarding check error
     }
+  }
+
+  // Stage 0.6: Ops mode (MACROS_OPS_MODE=1): ONE LLM call interprets the message, code computes
+  if (bot.id === "madrix-macros" && process.env.MACROS_OPS_MODE === "1") {
+    if (globalSignal.aborted) return deadlineExceeded();
+    const lastUserText = [...(messages as Msg[])].reverse().find((m) => m.role === "user")?.text ?? "";
+    const toResponse = (reply: string, modelUsed: string, responseTime?: string, computedItems?: unknown[]) => ({
+      status: 200,
+      body: {
+        reply,
+        computedItems,
+        responseTime:
+          responseTime ??
+          (() => {
+            const elapsed = Math.round(performance.now() - apiStartTime);
+            return elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
+          })(),
+        modelUsed,
+        fallbackEvents: [],
+      },
+    });
+
+    if (isNewUserFirstChat) {
+      return toResponse(NEW_USER_ONBOARDING_PROMPT, "ts-onboarding");
+    }
+
+    // Slash commands (/outlet, /log) and web-save confirmations stay deterministic
+    const slash = await tryHybridMacrosPipeline(
+      lastUserText,
+      messages as Msg[],
+      getCallSignal(globalSignal),
+      userId,
+      onStatus,
+      true
+    );
+    if (slash.handled && slash.reply) {
+      return toResponse(slash.reply, slash.modelUsed || "ts-deterministic", undefined, slash.computedItems);
+    }
+
+    const opsText = (slash.workingText ?? lastUserText).trim();
+    const opsRes = await runMacroOpsPipeline({
+      userId,
+      message: opsText,
+      signal: getCallSignal(globalSignal),
+      onStatus,
+      geminiKey: creds.key,
+      geminiModel: creds.model,
+    });
+    if (!opsRes.ok) {
+      console.warn(`[Pipeline] MacroOps failed: ${opsRes.error}`);
+      return deadlineExceeded();
+    }
+    return toResponse(opsRes.reply, opsRes.modelUsed || "macro-ops", opsRes.responseTime);
   }
 
   // Stage 0.5: Hybrid Fast-Path for Macro-Chief (Code parser -> Groq parser fallback -> foodLookup)

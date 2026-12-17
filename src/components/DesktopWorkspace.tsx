@@ -805,8 +805,26 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
             {/* RIGHT COLUMN: Empty State OR Live Chat Screen */}
             <section
-              className={`flex-1 flex flex-col min-w-0 relative overflow-hidden ${isDarkMode ? "bg-[#141618]" : "bg-[#f9f9f8]"
-                }`}
+              className={`flex-1 flex flex-col min-w-0 relative overflow-hidden ${
+                activeAgent?.id === "madrix-macros"
+                  ? "bg-black text-zinc-100"
+                  : isDarkMode
+                    ? "bg-[#141618]"
+                    : "bg-[#f9f9f8]"
+              }`}
+              style={
+                activeAgent?.id === "madrix-macros"
+                  ? ({
+                      "--ui-bg": "#000000",
+                      "--ui-sheet": "#0c0d10",
+                      "--ui-card": "#141519",
+                      "--ui-card-alt": "#111215",
+                      "--ui-text": "#f4f4f6",
+                      "--ui-muted": "#9ca3af",
+                      "--ui-border": "#26282e",
+                    } as React.CSSProperties)
+                  : undefined
+              }
             >
               {!activeAgent || !activeMeta ? (
                 /* Empty State on Page Load */
@@ -836,11 +854,53 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                 </div>
               ) : (
                 <>
-                  {/* Chat Header Bar */}
-                  <header
-                    className={`h-16 px-6 backdrop-blur-md flex items-center justify-between z-20 shadow-[0_1px_8px_rgba(0,0,0,0.02)] ${isDarkMode ? "bg-[#1c1f24]/90 border-b border-[#2a3040]" : "bg-white/90"
-                      }`}
-                  >
+                  {/* Chat Header Bar (hidden for Macro-Chief; floating controls live inside chat screen) */}
+                  {activeAgent.id === "madrix-macros" ? (
+                    <div className="shrink-0 z-20 px-4 pt-3 pb-1 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAgentId(null)}
+                          aria-label="Back to Agents"
+                          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+                        >
+                          <span className="material-symbols-outlined text-[20px]">arrow_back</span>
+                        </button>
+                        <div className="relative flex-shrink-0">
+                          {activeAgent.avatar ? (
+                            <img
+                              alt={activeAgent.name}
+                              src={activeAgent.avatar}
+                              className="w-9 h-9 rounded-full object-cover border border-white/20"
+                            />
+                          ) : (
+                            <div
+                              className="w-9 h-9 rounded-full flex items-center justify-center font-bold text-white border border-white/20"
+                              style={{ background: activeAgent.color }}
+                            >
+                              {activeAgent.initial}
+                            </div>
+                          )}
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 ${activeMeta.statusColor} rounded-full ring-2 ring-black`}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView("settings")}
+                        aria-label="Macro-Chief options"
+                        title="Macro-Chief options"
+                        className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer active:scale-95"
+                      >
+                        <span className="material-symbols-outlined text-[21px]">menu</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <header
+                      className={`h-16 px-6 backdrop-blur-md flex items-center justify-between z-20 shadow-[0_1px_8px_rgba(0,0,0,0.02)] ${isDarkMode ? "bg-[#1c1f24]/90 border-b border-[#2a3040]" : "bg-white/90"
+                        }`}
+                    >
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative flex-shrink-0">
                         {activeAgent.avatar ? (
@@ -917,6 +977,7 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
                       </button>
                     </div>
                   </header>
+                  )}
 
                   {/* Chat Stream Messages Area */}
                   <div ref={viewportRef} className="flex-1 overflow-y-auto p-6 space-y-5 max-w-4xl w-full mx-auto pb-48">
@@ -1228,10 +1289,18 @@ export function DesktopWorkspace({ agents, onAddAgentClick, onOpenMarketplace }:
 
                     <div
                       onClick={() => textareaRef.current?.focus()}
-                      className={`mx-auto px-[10px] py-1.5 rounded-[22px] bg-black text-white border border-white/15 shadow-[0_10px_35px_rgba(0,0,0,0.35)] flex flex-col gap-1 transition-all duration-300 ease-out ${
-                        inputFocused || text.trim().length > 0 || Boolean(selectedSkill) || verifyActive
-                          ? "w-[90%]"
-                          : "w-[80%]"
+                      className={`mx-auto px-[10px] py-1.5 rounded-[22px] text-white border border-white/15 shadow-[0_10px_35px_rgba(0,0,0,0.35)] flex flex-col gap-1 transition-all duration-300 ease-out ${
+                        activeAgent.id === "madrix-macros"
+                          ? "bg-[#222428]/80 backdrop-blur-md"
+                          : "bg-black"
+                      } ${
+                        activeAgent.id === "madrix-macros"
+                          ? inputFocused || text.trim().length > 0 || Boolean(selectedSkill) || verifyActive
+                            ? "w-full"
+                            : "w-[92%]"
+                          : inputFocused || text.trim().length > 0 || Boolean(selectedSkill) || verifyActive
+                            ? "w-[90%]"
+                            : "w-[80%]"
                       }`}
                       style={{ fontFamily: "var(--font-poppins)" }}
                     >

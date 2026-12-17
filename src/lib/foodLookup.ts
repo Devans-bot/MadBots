@@ -89,16 +89,26 @@ export const DEFAULT_ALIASES: Record<string, string> = {
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const tableCache = new Map<string, { rows: FoodRecord[]; expiresAt: number }>();
 
+const clearListeners: Array<(userId?: string) => void> = [];
+
+export function onFoodLookupCacheClear(listener: (userId?: string) => void): void {
+  if (!clearListeners.includes(listener)) clearListeners.push(listener);
+}
+
+export const NEW_USER_ONBOARDING_PROMPT =
+  "Before we start calculating your daily diet macros, shall we prepare your personal database?";
+
 export function clearFoodLookupCache(userId?: string): void {
   if (!userId) {
     tableCache.clear();
-    return;
-  }
-  for (const key of Array.from(tableCache.keys())) {
-    if (key.startsWith(`${userId}:`)) {
-      tableCache.delete(key);
+  } else {
+    for (const key of Array.from(tableCache.keys())) {
+      if (key.startsWith(`${userId}:`)) {
+        tableCache.delete(key);
+      }
     }
   }
+  for (const listener of clearListeners) listener(userId);
 }
 
 export function normalizeTokens(raw: string): string[] {
@@ -559,7 +569,7 @@ export async function buildFoodDbPromptContext(
     sections.push(
       "\n## New User First-Chat Onboarding (ACTIVE)",
       "This is the user's VERY FIRST chat and their personal database still only has the 27 default items. Handle this onboarding naturally in conversation:",
-      "1. On their first message (whether 'hi', a greeting, or any other request), politely decline answering that message's request yet and ask: 'Before we start calculating your daily diet macros, shall we prepare your personal database?'",
+      `1. On their first message (whether 'hi', a greeting, or any other request), politely decline answering that message's request yet and ask: '${NEW_USER_ONBOARDING_PROMPT}'`,
       "2. If the user says no / declines, reply: 'Sorry, I need your personal database ready before I can calculate your macros.' and wait until they agree.",
       "3. Once the user agrees, ask them to enter the food items they consume daily.",
       "4. When they list their daily foods, if any match grocery or protein items (like peanut butter, oats, milk, ghee, protein/whey, etc.), ask follow-up brand questions (e.g., 'Which brand of oats do you use?', 'Which brand of protein powder do you use?', etc.).",
