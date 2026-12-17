@@ -80,7 +80,15 @@ export function buildOpsSystemPrompt(basePrompt: string, table: CompactTable, st
 }
 
 export type MacroOpsPipelineResult =
-  | { ok: true; reply: string; modelUsed?: string; responseTime: string; state?: MealState }
+  | {
+      ok: true;
+      reply: string;
+      modelUsed?: string;
+      responseTime: string;
+      state?: MealState;
+      tokensIn?: number;
+      tokensOut?: number;
+    }
   | { ok: false; error: string };
 
 export type MacroOpsPipelineParams = {

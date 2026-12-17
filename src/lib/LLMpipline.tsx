@@ -486,9 +486,8 @@ async function tryHybridMacrosPipeline(
   messages: Msg[],
   signal: AbortSignal,
   userId?: string | null,
-  onStatus?: (text: string) => void,
-  opsMode = false
-): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string; workingText?: string }> {
+  onStatus?: (text: string) => void
+): Promise<{ handled: boolean; reply?: string; computedItems?: unknown[]; modelUsed?: string }> {
   // Handle /log <meal> OR conversational "/log the above meals" (saves to 24h memory)
   let workingText = userText;
   const logCmdMatch = workingText.trim().match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
@@ -548,9 +547,6 @@ async function tryHybridMacrosPipeline(
 
   const saveConfirm = await handlePendingWebSaveConfirmation(userText, messages, userId);
   if (saveConfirm.handled) return saveConfirm;
-
-  // Ops mode: only slash commands + save-confirmation are handled here; the LLM interprets everything else
-  if (opsMode) return { handled: false, workingText };
 
   // Handle short follow-up edit like "make it 2" / "change to 2"
   const editMatch = workingText.trim().match(/^(?:make it|change(?: it)? to)\s+(\d+(?:\.\d+)?)\s*(g|gm|ml|pc|pcs)?$/i);
@@ -864,14 +860,36 @@ export async function runLLMPipeline(params: {
     }
   }
 
-  // Stage 0.6: Ops mode (MACROS_OPS_MODE=1): ONE LLM call interprets the message, code computes
+  const logAndDecorateMacrosReply = (
+    reply: string,
+    pathName: "ops" | "legacy",
+    modelUsed: string,
+    tokensIn?: number,
+    tokensOut?: number
+  ): string => {
+    const debugLine = `[macros] path=${pathName} model=${modelUsed} tokens_in=${tokensIn ?? 0} tokens_out=${tokensOut ?? 0}`;
+    if (process.env.NODE_ENV !== "production" || process.env.MACROS_DEBUG === "1") {
+      console.log(debugLine);
+    }
+    return process.env.MACROS_DEBUG === "1" ? `${reply}\n\n\`${debugLine}\`` : reply;
+  };
+
+  // Stage 0.6: Ops mode (MACROS_OPS_MODE=1): ONE LLM call interprets the message, code computes.
+  // Never calls tryHybridMacrosPipeline or parseMealLogDeterministic for meal text.
   if (bot.id === "madrix-macros" && process.env.MACROS_OPS_MODE === "1") {
     if (globalSignal.aborted) return deadlineExceeded();
     const lastUserText = [...(messages as Msg[])].reverse().find((m) => m.role === "user")?.text ?? "";
-    const toResponse = (reply: string, modelUsed: string, responseTime?: string, computedItems?: unknown[]) => ({
+    const toResponse = (
+      reply: string,
+      modelUsed: string,
+      responseTime?: string,
+      computedItems?: unknown[],
+      tokensIn?: number,
+      tokensOut?: number
+    ) => ({
       status: 200,
       body: {
-        reply,
+        reply: logAndDecorateMacrosReply(reply, "ops", modelUsed, tokensIn, tokensOut),
         computedItems,
         responseTime:
           responseTime ??
@@ -888,20 +906,67 @@ export async function runLLMPipeline(params: {
       return toResponse(NEW_USER_ONBOARDING_PROMPT, "ts-onboarding");
     }
 
-    // Slash commands (/outlet, /log) and web-save confirmations stay deterministic
-    const slash = await tryHybridMacrosPipeline(
-      lastUserText,
-      messages as Msg[],
-      getCallSignal(globalSignal),
-      userId,
-      onStatus,
-      true
-    );
-    if (slash.handled && slash.reply) {
-      return toResponse(slash.reply, slash.modelUsed || "ts-deterministic", undefined, slash.computedItems);
+    // Explicit /log reference-only or /log <meal> prefix stripping (no legacy meal parser)
+    let opsText = lastUserText.trim();
+    const logCmdMatch = opsText.match(/(?:^|\s)\/log\b\s*([\s\S]*)$/i);
+    if (logCmdMatch) {
+      const afterLog = logCmdMatch[1].trim();
+      const isReferenceOnly =
+        !afterLog ||
+        /^(?:the\s+)?(?:above(?:\s+meals?)?|this|these|that|it|my\s+meals?|meals?)$/i.test(afterLog);
+      if (isReferenceOnly) {
+        const latestBreakdown = [...(messages as Msg[])]
+          .reverse()
+          .find((m) => m.role === "model" && /(?:Total Macros|Daily food macros|\|\s*Food item|\d+\s*Calories)/i.test(m.text));
+        if (latestBreakdown) {
+          return toResponse(
+            `Logged! Saved that meal breakdown to your 24-hour memory — you can reference it or run \`/verify-macros\` anytime in the next 24h.\n\n${latestBreakdown.text}`,
+            "ts-log-memory"
+          );
+        }
+        return toResponse(
+          "Type your meal after `/log`, e.g. `/log 100g oats and 4 whole eggs`, or calculate a meal first then say `/log the above meals`.",
+          "ts-log-memory"
+        );
+      }
+      opsText = afterLog;
     }
 
-    const opsText = (slash.workingText ?? lastUserText).trim();
+    // Explicit /outlet command (only when message starts with /outlet)
+    const outletCmd = parseOutletCommand(opsText);
+    if (outletCmd) {
+      if (!outletCmd.outlet || !outletCmd.foodQuery) {
+        return toResponse(
+          "Pick an outlet and type a food item, e.g. `/outlet KFC 1 classic zinger burger`.",
+          "ts-outlet-lookup"
+        );
+      }
+      onStatus?.("Finding food items...");
+      const parsedOutletMeal =
+        parseMealLogDeterministic(outletCmd.foodQuery) ?? {
+          meals: [{ meal: 1, items: [{ name: outletCmd.foodQuery, qty: 1, unit: "count" }] }],
+        };
+      const { markdown, unmatched, items } = await calculateMeals(parsedOutletMeal, userId, {
+        preferredOutlet: outletCmd.outlet.table,
+        enableAutoSearch: true,
+        onFoundAny: () => onStatus?.("Food items found, calculating macros..."),
+        onAutoSearchStart: () => onStatus?.("Using auto search for missing items..."),
+        onAutoSearchDone: () => onStatus?.("Food items found, calculating macros..."),
+        signal: getCallSignal(globalSignal),
+      });
+      return toResponse(
+        markdown,
+        "ts-outlet-lookup",
+        undefined,
+        items.length > 0 && unmatched.length === 0 ? items : undefined
+      );
+    }
+
+    const saveConfirm = await handlePendingWebSaveConfirmation(lastUserText, messages as Msg[], userId);
+    if (saveConfirm.handled && saveConfirm.reply) {
+      return toResponse(saveConfirm.reply, "ts-web-save");
+    }
+
     const opsRes = await runMacroOpsPipeline({
       userId,
       message: opsText,
@@ -914,7 +979,14 @@ export async function runLLMPipeline(params: {
       console.warn(`[Pipeline] MacroOps failed: ${opsRes.error}`);
       return deadlineExceeded();
     }
-    return toResponse(opsRes.reply, opsRes.modelUsed || "macro-ops", opsRes.responseTime);
+    return toResponse(
+      opsRes.reply,
+      opsRes.modelUsed || "macro-ops",
+      opsRes.responseTime,
+      undefined,
+      opsRes.tokensIn,
+      opsRes.tokensOut
+    );
   }
 
   // Stage 0.5: Hybrid Fast-Path for Macro-Chief (Code parser -> Groq parser fallback -> foodLookup)
@@ -932,13 +1004,14 @@ export async function runLLMPipeline(params: {
     if (hybrid.handled && hybrid.reply) {
       const elapsed = Math.round(performance.now() - apiStartTime);
       const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
+      const modelUsed = hybrid.modelUsed || "ts-deterministic";
       return {
         status: 200,
         body: {
-          reply: hybrid.reply,
+          reply: logAndDecorateMacrosReply(hybrid.reply, "legacy", modelUsed),
           computedItems: hybrid.computedItems,
           responseTime,
-          modelUsed: hybrid.modelUsed || "ts-deterministic",
+          modelUsed,
           fallbackEvents: [],
         },
       };
@@ -1000,12 +1073,17 @@ export async function runLLMPipeline(params: {
     let groqRes = await safeGroq(groqHandler, llmMessages, getCallSignal(globalSignal));
 
     if (groqRes.ok && groqRes.reply?.trim()) {
+      const modelUsed = groqRes.modelUsed || groqModelName;
+      const finalReply =
+        bot.id === "madrix-macros"
+          ? logAndDecorateMacrosReply(groqRes.reply, "legacy", modelUsed)
+          : groqRes.reply;
       return {
         status: 200,
         body: {
-          reply: groqRes.reply,
+          reply: finalReply,
           responseTime: groqRes.responseTime,
-          modelUsed: groqRes.modelUsed || groqModelName,
+          modelUsed,
           fallbackEvents,
         },
       };
@@ -1189,7 +1267,11 @@ export async function runLLMPipeline(params: {
   }
 
   const rawReply = parts.map((p) => p.text ?? "").join("");
-  const reply = rawReply ? cleanReply(rawReply) : "No answer came back. Try again.";
+  const cleanedReply = rawReply ? cleanReply(rawReply) : "No answer came back. Try again.";
+  const reply =
+    bot.id === "madrix-macros"
+      ? logAndDecorateMacrosReply(cleanedReply, "legacy", finalModelUsed)
+      : cleanedReply;
   const elapsed = Math.round(performance.now() - apiStartTime);
   const responseTime = elapsed >= 1000 ? `${(elapsed / 1000).toFixed(2)}s` : `${elapsed}ms`;
   return {
