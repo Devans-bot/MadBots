@@ -80,13 +80,13 @@ describe("macro ops integration (mocked LLM)", () => {
       intent: "meal",
       greeting: "Locked in bro",
       ops: [
-        { op: "add", food_id: id("Oats"), qty: 100, unit: "g" },
-        { op: "add", food_id: id("Whole milk"), qty: 400, unit: "ml" },
-        { op: "add", food_id: id("White rice cooked"), qty: 200, unit: "g" },
-        { op: "add", food_id: id("Cooked dal"), qty: 200, unit: "g" },
-        { op: "add", food_id: id("Soyachunks"), qty: 40, unit: "g" },
-        { op: "add", food_id: id("Whole egg"), qty: 8, unit: "count" },
-        { op: "add", food_id: id("Sattu"), qty: 60, unit: "g" },
+        { op: "add", food_id: id("Oats"), qty: 100, unit: "g", src: "100gm oats" },
+        { op: "add", food_id: id("Whole milk"), qty: 400, unit: "ml", src: "mik 400ml" },
+        { op: "add", food_id: id("White rice cooked"), qty: 200, unit: "g", src: "roce cooked 200gm" },
+        { op: "add", food_id: id("Cooked dal"), qty: 200, unit: "g", src: "dil cooked 200gm" },
+        { op: "add", food_id: id("Soyachunks"), qty: 40, unit: "g", src: "soiychunks 40gm" },
+        { op: "add", food_id: id("Whole egg"), qty: 8, unit: "count", src: "egg whole 8" },
+        { op: "add", food_id: id("Sattu"), qty: 60, unit: "g", src: "sattu 60gm" },
       ],
       assumptions: [],
       reply: "",
@@ -101,7 +101,12 @@ describe("macro ops integration (mocked LLM)", () => {
 
     // the second prompt carries the current meal state with keys
     // 2. reduce eggs to 6
-    s.llmQueue.push(() => ({ intent: "edit", greeting: "Done bro", ops: [{ op: "set", key: "i6", qty: 6 }], assumptions: [] }));
+    s.llmQueue.push(() => ({
+      intent: "edit",
+      greeting: "Done bro",
+      ops: [{ op: "set", key: "i6", qty: 6, src: "reduce eggs to 6" }],
+      assumptions: [],
+    }));
     const r2 = reply(await s.send("reduce eggs to 6"));
     expect(s.prompts[1]).toContain("i6|");
     expect(s.prompts[1]).toContain("|Whole egg|8|count");
@@ -113,9 +118,9 @@ describe("macro ops integration (mocked LLM)", () => {
       intent: "edit",
       greeting: "Updated bro",
       ops: [
-        { op: "set", key: "i3", qty: 300 },
-        { op: "set", key: "i2", qty: 600 },
-        { op: "add_cal", label: "cheat meal", kcal: 200 },
+        { op: "set", key: "i3", qty: 300, src: "reduce rice to 300gm" },
+        { op: "set", key: "i2", qty: 600, src: "increase milk to 600ml" },
+        { op: "add_cal", label: "cheat meal", kcal: 200, src: "add 200 cal cheat meal" },
       ],
       assumptions: [],
     }));

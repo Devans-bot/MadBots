@@ -22,21 +22,22 @@ describe("compactTable", () => {
     expect(a.text).toBe(formatCompactTableFromRecords(sampleRecords()).text);
   });
 
-  it("formats per-100g, per-piece and serving lines", () => {
+  it("formats g, ml, and count natural unit lines", () => {
     const { text } = formatCompactTableFromRecords(sampleRecords());
-    expect(text).toContain("|Oats|100g|389|13");
-    expect(text).toContain("|Whole egg|pc|78|6");
-    expect(text).toContain("|Roti|pc40g|297|9");
+    expect(text).toContain("|Oats|g|389|13");
+    expect(text).toContain("|Whole milk|ml|60|3.2");
+    expect(text).toContain("|Whole egg|count|78|6");
+    expect(text).toContain("|Roti|count|297|9");
   });
 
-  it("defaults roti serving to 40g and sorts ascending with f1..fN ids", () => {
+  it("sorts ascending with f1..fN ids and natural unit column", () => {
     const t = formatCompactTableFromRecords([
-      makeRecord({ name: "Roti", kcalPer100g: 297, proteinPer100g: 9, servingG: 100 }),
+      makeRecord({ name: "Roti", kcalPer100g: 297, proteinPer100g: 9, servingG: 40 }),
       makeRecord({ name: "Apple", kcalPer100g: 52, proteinPer100g: 0.3 }),
     ]);
     const lines = t.text.split("\n");
-    expect(lines[0].startsWith("f1|Apple|")).toBe(true);
-    expect(lines[1]).toBe("f2|Roti|pc40g|297|9");
+    expect(lines[0]).toBe("f1|Apple|g|52|0.3");
+    expect(lines[1]).toBe("f2|Roti|count|297|9");
     expect(t.idMap.get("f2")?.name).toBe("Roti");
   });
 

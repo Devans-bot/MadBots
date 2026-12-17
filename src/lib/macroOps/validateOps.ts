@@ -237,7 +237,8 @@ export function auditOps(
     const rec = resolveRecordForOp(op, idMap, state);
     if (rec) {
       const currentQty = op.op === "add" ? ("new" in op ? op.new.qty : op.qty) : op.qty;
-      const existingItem = op.op === "set" ? state?.items.find((it) => it.key === op.key) : undefined;
+      const setKey = op.op === "set" ? op.key : null;
+      const existingItem = setKey ? state?.items.find((it) => it.key === setKey) : undefined;
       const currentUnit: Unit =
         op.op === "add"
           ? "new" in op
@@ -331,7 +332,8 @@ export function repairOpsFromSrc(
     const rec = resolveRecordForOp(op, idMap, state);
     if (rec) {
       const qty = op.op === "add" ? ("new" in op ? op.new.qty : op.qty) : op.qty;
-      const existingItem = op.op === "set" ? state?.items.find((it) => it.key === op.key) : undefined;
+      const setKey = op.op === "set" ? op.key : null;
+      const existingItem = setKey ? state?.items.find((it) => it.key === setKey) : undefined;
       const unit: Unit =
         op.op === "add"
           ? "new" in op
